@@ -423,7 +423,6 @@ def open_queue():
 ttk.Checkbutton(pf, text='Thermal printer: print as normal text', variable=plain, style='Card.TCheckbutton').grid(row=2, column=0, columnspan=2, sticky='w', pady=(8, 2))
 ttk.Button(pf, text='Print queue', command=open_queue).grid(row=2, column=2, padx=(8, 0), pady=(8, 2))
 ttk.Checkbutton(pf, text='Start automatically with Windows', variable=auto, style='Card.TCheckbutton').grid(row=3, column=0, columnspan=2, sticky='w', pady=2)
-ttk.Checkbutton(pf, text='No Go button: direct print (all laser printers)', variable=pcl, style='Card.TCheckbutton', command=lambda: safe_apply()).grid(row=4, column=0, columnspan=3, sticky='w', pady=2)
 
 
 def auto_continue():                                   # one-time printer setting: no more waiting for the button on the printer
@@ -445,8 +444,6 @@ def auto_continue():                                   # one-time printer settin
     threading.Thread(target=work, daemon=True).start()
 
 
-ac_btn = ttk.Button(pf, text='Printer: Auto Continue ON (uses the IP above)', command=auto_continue)
-ac_btn.grid(row=5, column=0, columnspan=3, sticky='w', pady=(4, 0))
 
 
 # ---- Data tab: linked folder
@@ -1063,6 +1060,8 @@ nb.bind('<Button-1>', tab_click); nb.bind('<<NotebookTabChanged>>', tab_changed)
 bar = tk.Frame(tab_conn, bg=BG); bar.pack(fill='x', padx=16, pady=12)
 ttk.Button(bar, text='Save + Start', style='Primary.TButton', command=start).pack(side='left')
 ttk.Button(bar, text='Stop', command=stop).pack(side='left', padx=8)
+ac_btn = ttk.Button(bar, text='Printer: Auto Continue ON', command=auto_continue); ac_btn.pack(side='left', padx=(16, 16))     # uses the printer IP box
+ttk.Checkbutton(bar, text='No Go button: direct print (all laser printers)', variable=pcl, style='Card.TCheckbutton', command=lambda: safe_apply()).pack(side='left')
 log_o, log_b = make_card(tab_conn, 'Live log', py=10)
 log_o.pack(fill='both', expand=True, padx=16, pady=(0, 14))
 lsc = ttk.Scrollbar(log_b); lsc.pack(side='right', fill='y')

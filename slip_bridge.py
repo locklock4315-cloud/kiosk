@@ -1477,6 +1477,35 @@ def printer_problem(h):
     return ', '.join(bad), info['cJobs']
 
 
+PAPER_CODES = {'LETTER': 1, 'LEGAL': 5, 'EXECUTIVE': 7, 'A4': 9, 'A5': 11}          # PJL name -> Windows paper number
+_paper_seen = {}                                                                      # printer IP -> (time asked, paper name or None)
+
+
+def printer_paper(ip, port=PRINTER_PORT):
+    """Ask a network laser printer which paper size it is set to (PJL) -> 'A4', 'LETTER' ... or None. The answer is kept for 5 minutes."""
+    if not ip:
+        return None
+    seen = _paper_seen.get(ip)
+    if seen and time.time() - seen[0] < 300:
+        return seen[1]
+    uel, answer = b'\x1b%-12345X', b''
+    try:
+        with socket.create_connection((ip, port), timeout=3) as s:
+            s.sendall(uel + b'@PJL\r\n@PJL DINQUIRE PAPER\r\n' + uel)
+            s.settimeout(3)
+            while b'\x0c' not in answer and len(answer) < 4096:
+                part = s.recv(1024)
+                if not part:
+                    break
+                answer += part
+    except OSError:
+        pass
+    m = re.search(rb'PAPER\s+(LETTER|LEGAL|EXECUTIVE|A4|A5)\b', answer)
+    name = m.group(1).decode() if m else None
+    _paper_seen[ip] = (time.time(), name)
+    return name
+
+
 def _create_dc(pname, landscape=False):
     """Windows handle of a printer device context with this user's Printing preferences (ctypes: no extra module needed in the exe)."""
     import ctypes
@@ -1498,6 +1527,18 @@ def _create_dc(pname, landscape=False):
         mode = ctypes.create_string_buffer(need)
         if spool.DocumentPropertiesW(None, h, pname, mode, None, 2) < 0:                # 2 = DM_OUT_BUFFER: copy it
             raise OSError('page setup could not be read')
+        paper = printer_paper(PRINTER_IP) if pname == PRINTER_NAME else None          # the IP box belongs to the main printer
+        if paper:                                       # send the job in the size the printer is set to, whatever Windows has saved
+            fields = ctypes.c_uint32.from_buffer(mode, 72)
+            fields.value = (fields.value | 0x2) & ~(0x4 | 0x8 | 0x10000)                # DM_PAPERSIZE only (no custom length / width / form)
+            ctypes.c_int16.from_buffer(mode, 78).value = PAPER_CODES[paper]
+            spool.DocumentPropertiesW(None, h, pname, mode, mode, 10)
+        number = ctypes.c_int16.from_buffer(mode, 78).value
+        size = next((n for n, c in PAPER_CODES.items() if c == number), f'number {number}')
+        said = f'printer says {paper}' if paper else 'printer did not tell its size, Windows setting used'
+        if _paper_seen.get('log') != (pname, size, said):
+            _paper_seen['log'] = (pname, size, said)
+            print(f'  Paper sent to "{pname}": {size} ({said})')
         if PCL_DIRECT:                                  # 'no Go button' ticked: never ask for manual feed, take the paper from the automatic source
             ctypes.c_uint32.from_buffer(mode, 72).value |= 0x200                        # DM_DEFAULTSOURCE (DEVMODEW byte 88)
             ctypes.c_int16.from_buffer(mode, 88).value = 7                              # DMBIN_AUTO

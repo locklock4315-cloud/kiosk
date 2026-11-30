@@ -56,7 +56,7 @@ except Exception:
 
 DEFAULT_MACHINES = [{'on': True, 'name': f'Machine {i}', 'ip': f'192.168.1.{100 + i}', 'port': '4370', 'key': '0', 'pip': '', 'screen': 0} for i in range(1, 6)]
 cfg = {'device_ip': '192.168.1.201', 'device_port': '4370', 'comm_key': '0', 'printer_ip': '192.168.1.250',
-       'paper': '57', 'days': '30', 'att_repeat': '10', 'sal_repeat': '10', 'mode': 'network', 'printer_name': '', 'source_dir': '', 'dl_on': True, 'dl_min': '5', 'dc_site': 'https://bpo.mydecibel.com/', 'dc_user': 'ST.404473', 'dc_pass': 'Ahmed!@4190', 'plain': False, 'autorun': False, 'preview_only': False, 'show_keypad': False,
+       'paper': '57', 'days': '30', 'att_repeat': '10', 'sal_repeat': '10', 'mode': 'network', 'printer_name': '', 'source_dir': '', 'dl_on': True, 'dl_min': '5', 'dc_site': 'https://bpo.mydecibel.com/', 'dc_user': 'ST.404473', 'dc_pass': 'Ahmed!@4190', 'plain': False, 'pcl': True, 'autorun': False, 'preview_only': False, 'show_keypad': False,
        'machines': DEFAULT_MACHINES, 'lcd_web': False, 'lcd_port': '8080', 'lcd_clear': '20', 'preview_clear': '30', 'lcd_key': ''}
 if os.path.exists(CFG):
     cfg.update(json.load(open(CFG)))
@@ -269,6 +269,7 @@ root.protocol('WM_DELETE_WINDOW', lambda: root.iconify())   # X button minimizes
 v = {k: tk.StringVar(value=str(cfg[k])) for k in ('device_ip', 'device_port', 'comm_key', 'printer_ip', 'paper', 'days', 'att_repeat', 'sal_repeat', 'printer_name', 'mode', 'source_dir', 'dl_min', 'dc_site', 'dc_user', 'dc_pass', 'lcd_port', 'lcd_clear')}
 dl_on = tk.BooleanVar(value=bool(cfg['dl_on']))
 auto, plain, lcdweb = tk.BooleanVar(value=cfg['autorun']), tk.BooleanVar(value=cfg['plain']), tk.BooleanVar(value=bool(cfg['lcd_web']))
+pcl = tk.BooleanVar(value=bool(cfg['pcl']))
 
 # ---- header: navy bar, logo badge, title, status pill
 hd = tk.Frame(root, bg=HEAD); hd.pack(fill='x')
@@ -396,7 +397,7 @@ def field(parent, r, text, var, width=20):
 
 st = tk.Frame(tab_conn, bg=BG); st.pack(fill='x', padx=10)
 mf, pf = box(st, 'Slip', 0), box(st, 'Printer connection (tick the one to use)', 1)
-for i, (t, k) in enumerate([('Paper (57 / 80 mm roll or A4)', 'paper'), ('Days shown on slip', 'days')]):
+for i, (t, k) in enumerate([('Thermal roll width (57 / 80 mm)', 'paper'), ('Days shown on slip', 'days')]):
     field(mf, i, t, v[k])
 mf.columnconfigure(1, weight=1)
 tk.Label(mf, text='Same slip again after (minutes, 0 = always)', bg='white', fg=MUTED, font=FN).grid(row=2, column=0, columnspan=2, sticky='w', pady=(5, 0))
@@ -419,9 +420,10 @@ def open_queue():
     subprocess.Popen(['rundll32', 'printui.dll,PrintUIEntry', '/o', '/n', n])
 
 
-ttk.Checkbutton(pf, text='Print as normal text (A4 / Letter: automatic)', variable=plain, style='Card.TCheckbutton').grid(row=2, column=0, columnspan=2, sticky='w', pady=(8, 2))
+ttk.Checkbutton(pf, text='Thermal printer: print as normal text', variable=plain, style='Card.TCheckbutton').grid(row=2, column=0, columnspan=2, sticky='w', pady=(8, 2))
 ttk.Button(pf, text='Print queue', command=open_queue).grid(row=2, column=2, padx=(8, 0), pady=(8, 2))
 ttk.Checkbutton(pf, text='Start automatically with Windows', variable=auto, style='Card.TCheckbutton').grid(row=3, column=0, columnspan=2, sticky='w', pady=2)
+ttk.Checkbutton(pf, text='No Go button: direct print (all laser printers)', variable=pcl, style='Card.TCheckbutton', command=lambda: safe_apply()).grid(row=4, column=0, columnspan=3, sticky='w', pady=2)
 
 
 # ---- Data tab: linked folder
@@ -472,6 +474,7 @@ def apply():
     for k in v: cfg[k] = v[k].get().strip()
     cfg['autorun'], cfg['plain'], cfg['lcd_web'] = auto.get(), plain.get(), lcdweb.get()
     cfg['dl_on'] = dl_on.get()
+    cfg['pcl'] = sb.PCL_DIRECT = pcl.get()
     try:
         if pc_v.get().strip().isdigit(): cfg['preview_clear'] = pc_v.get().strip()
     except NameError: pass
@@ -481,8 +484,8 @@ def apply():
     except OSError: pass
     for k in ('device_port', 'comm_key', 'days', 'att_repeat', 'sal_repeat', 'lcd_port', 'lcd_clear'):
         if not cfg[k].isdigit(): raise ValueError(f'{k.replace("_", " ")} must be a number')
-    cfg['paper'] = cfg['paper'].upper()
-    if cfg['paper'] not in ('57', '58', '80', 'A4'): raise ValueError('paper must be 57, 80 or A4')
+    if cfg['paper'].upper() == 'A4': cfg['paper'] = '57'; v['paper'].set('57')      # old setting: page size now comes from the printer itself
+    if cfg['paper'] not in ('57', '58', '80'): raise ValueError('Thermal roll width must be 57 or 80 (A4 / Letter printers need no setting here)')
     if cfg['mode'] == 'usb' and not cfg['printer_name']: raise ValueError('Select a USB / Windows printer')
     ms, names = [], set()                                  # the attendance machines table (Machines tab)
     for r in mrows:
@@ -504,8 +507,9 @@ def apply():
     set_repeat()
     if cfg['dc_site']: sb.PORTAL['site'] = cfg['dc_site']
     sb.DL.update(on=cfg['dl_on'], minutes=int(cfg['dl_min']), user=cfg['dc_user'], pw=cfg['dc_pass'])
-    sb.PRINT_MODE = 'text' if (cfg['plain'] or cfg['paper'] == 'A4') else 'raw'       # A4 = office printer: always normal text
-    sb.COLS, sb.DAYS = (32 if cfg['paper'] in ('57', '58') else 40), int(cfg['days'])      # the engine widens this to the whole report period by itself
+    sb.PRINT_MODE = 'text' if cfg['plain'] else 'raw'              # page printers are detected and always get normal text
+    page = bool(sb.PRINTER_NAME) and sb.is_page_printer(sb.PRINTER_NAME)      # A4, Letter ...: 40 characters wide; thermal: by roll width
+    sb.COLS, sb.DAYS = (40 if page or cfg['paper'] == '80' else 32), int(cfg['days'])      # the engine widens the days to the whole report period by itself
     json.dump(cfg, open(CFG, 'w'))
     sync_lcds(); refresh_links()
     try:
@@ -1275,25 +1279,14 @@ class LcdWindow:
             else: self.cur['att'] = text; a.show(text); a.status_lbl.config(fg='#555'); a.status.set('Printing...')
         elif state == 'ok': a.status_lbl.config(fg=INK); a.status.set('Printed')
         elif state == 'err': a.status_lbl.config(fg=RED); a.status.set('Print failed')
-        elif state == 'pshow':
+        elif state in ('pshow', 'bshow'):
             a_txt, s_txt = text
+            note = 'Preview only' if state == 'pshow' else 'Printing...'
             self.cur['att'], self.cur['sal'] = a_txt, s_txt
-            if a_txt: a.show(a_txt); a.status_lbl.config(fg='#555'); a.status.set('Preview only')
+            if a_txt: a.show(a_txt); a.status_lbl.config(fg='#555'); a.status.set(note)
             else: a.status.set(''); a.show(f'\n\n\nID {uid}\nwas not found in the reports', True)
-            if s_txt: s.show(s_txt); s.status_lbl.config(fg='#555'); s.status.set('Preview only')
+            if s_txt: s.show(s_txt); s.status_lbl.config(fg='#555'); s.status.set(note)
             else: s.status.set(''); s.show(sal_hint(uid), True)
-        elif state == 'bshow':
-            a_txt, s_txt = text
-            self.cur['att'], self.cur['sal'] = a_txt, s_txt
-            if a_txt: a.show(a_txt); a.status_lbl.config(fg='#555'); a.status.set('Printing...')
-            else: a.status.set(''); a.show(f'\n\n\nID {uid}\nwas not found in the reports', True)
-            if s_txt: s.show(s_txt); s.status_lbl.config(fg='#555'); s.status.set('Printing...')
-            else: s.status.set(''); s.show(sal_hint(uid), True)
-        elif state == 'bok':
-            for p_, w_ in ((a, 'att'), (s, 'sal')):
-                if self.cur[w_]: p_.status_lbl.config(fg=INK); p_.status.set('Printed')
-        elif state == 'berr':
-            for p_ in (a, s): p_.status_lbl.config(fg=RED); p_.status.set('Print failed')
         elif state in ('sshow', 'snotfound'):
             self.cur['att'] = None; a.clear()
             if state == 'snotfound': self.cur['sal'] = None; s.status.set(''); s.show(sal_hint(uid), True)
@@ -1325,7 +1318,7 @@ def poll():
             sb.STATS['printer'] = 'OK (manual print)'; done_print('att')
         elif kind == 'sok':
             sb.STATS['printer'] = 'OK (salary slip)'; done_print('sal')
-        elif kind == 'punch':                                   # employee punched on the machine: punch state 5 = both slips on one page, punch state 4 = salary slip, every other state = attendance + leave balance slip (it prints by itself)
+        elif kind == 'punch':                                   # employee punched on the machine: punch state 4 = salary slip, every other state = attendance + leave balance slip (it prints by itself)
             uid, text, state, err, mach = info
             cur_mach[0], shown_at[0] = mach, time.time()
             if mach in lcds: lcds[mach].handle(uid, text, state, err)      # this machine's own LCD screen
@@ -1336,28 +1329,15 @@ def poll():
                 else: cur_slip[0] = text; att.show(text); att.status_lbl.config(fg='#555'); att.status.set('Printing...')
             elif state == 'ok': att.status_lbl.config(fg=INK); att.status.set('Printed')
             elif state == 'err': att.status_lbl.config(fg=RED); att.status.set('Print failed')
-            elif state == 'pshow':                              # preview-only mode: both slips are only shown, Print slip prints them
+            elif state in ('pshow', 'bshow'):                   # both slips on screen: preview-only mode, or punch state 5 (prints by itself)
                 a_txt, s_txt = text
+                note = 'Preview only' if state == 'pshow' else 'Printing...'
                 printed.update(att=False, sal=False)
                 cur_slip[0], cur_sal[0] = a_txt, s_txt
-                if a_txt: att.show(a_txt); att.status_lbl.config(fg='#555'); att.status.set('Preview only')
+                if a_txt: att.show(a_txt); att.status_lbl.config(fg='#555'); att.status.set(note)
                 else: att.status.set(''); att.show(f'\n\n\nID {uid}\nwas not found in the reports', True)
-                if s_txt: sal.show(s_txt); sal.status_lbl.config(fg='#555'); sal.status.set('Preview only')
+                if s_txt: sal.show(s_txt); sal.status_lbl.config(fg='#555'); sal.status.set(note)
                 else: sal.status.set(''); sal.show(sal_hint(uid), True)
-            elif state == 'bshow':                              # punch state 5: attendance slip + salary slip, both shown and printed on one page
-                a_txt, s_txt = text
-                printed.update(att=False, sal=False)
-                cur_slip[0], cur_sal[0] = a_txt, s_txt
-                if a_txt: att.show(a_txt); att.status_lbl.config(fg='#555'); att.status.set('Printing...')
-                else: att.status.set(''); att.show(f'\n\n\nID {uid}\nwas not found in the reports', True)
-                if s_txt: sal.show(s_txt); sal.status_lbl.config(fg='#555'); sal.status.set('Printing...')
-                else: sal.status.set(''); sal.show(sal_hint(uid), True)
-            elif state == 'bok':
-                for p_, w_ in ((att, 'att'), (sal, 'sal')):
-                    if (cur_slip[0] if w_ == 'att' else cur_sal[0]): p_.status_lbl.config(fg=INK); p_.status.set('Printed')
-                sb.STATS['printer'] = 'OK (attendance + salary slip)'
-            elif state == 'berr':
-                for p_ in (att, sal): p_.status_lbl.config(fg=RED); p_.status.set('Print failed')
             elif state in ('sshow', 'snotfound'):               # salary punch: only the salary slip is shown / printed
                 cur_slip[0] = None; att.clear(); printed.update(att=False, sal=False)
                 if state == 'snotfound': cur_sal[0] = None; sal.status.set(''); sal.show(sal_hint(uid), True)
@@ -1403,6 +1383,7 @@ except OSError: pass
 sb.DL.update(on=bool(cfg['dl_on']), minutes=int(cfg['dl_min']) if str(cfg['dl_min']).isdigit() and int(cfg['dl_min']) > 0 else 5, user=cfg['dc_user'], pw=cfg['dc_pass'])
 sb.PREVIEW_ONLY = bool(cfg.get('preview_only'))
 set_repeat()
+sb.PCL_DIRECT = bool(cfg['pcl'])
 sb.MACHINES = machines_from_cfg()
 sb.start_watchers()                         # checks the reports folder and the linked folder every few seconds; a new file is live in about 15-30 s
 start_tray()

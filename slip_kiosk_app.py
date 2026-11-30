@@ -56,7 +56,7 @@ except Exception:
 
 DEFAULT_MACHINES = [{'on': True, 'name': f'Machine {i}', 'ip': f'192.168.1.{100 + i}', 'port': '4370', 'key': '0', 'pip': '', 'screen': 0} for i in range(1, 6)]
 cfg = {'device_ip': '192.168.1.201', 'device_port': '4370', 'comm_key': '0', 'printer_ip': '192.168.1.250',
-       'paper': '57', 'days': '30', 'att_repeat': '10', 'sal_repeat': '10', 'mode': 'network', 'printer_name': '', 'source_dir': '', 'dl_on': True, 'dl_min': '5', 'dc_site': 'https://bpo.mydecibel.com/', 'dc_user': 'ST.404473', 'dc_pass': 'Ahmed!@4190', 'plain': False, 'pcl': True, 'autorun': False, 'preview_only': False, 'show_keypad': False,
+       'paper': '57', 'days': '30', 'att_repeat': '10', 'sal_repeat': '10', 'mode': 'network', 'printer_name': '', 'source_dir': '', 'dl_on': True, 'dl_min': '5', 'dc_site': 'https://bpo.mydecibel.com/', 'dc_user': 'ST.404473', 'dc_pass': 'Ahmed!@4190', 'plain': False, 'pcl_on': False, 'autorun': False, 'preview_only': False, 'show_keypad': False,
        'machines': DEFAULT_MACHINES, 'lcd_web': False, 'lcd_port': '8080', 'lcd_clear': '20', 'preview_clear': '30', 'lcd_key': ''}
 if os.path.exists(CFG):
     cfg.update(json.load(open(CFG)))
@@ -269,7 +269,7 @@ root.protocol('WM_DELETE_WINDOW', lambda: root.iconify())   # X button minimizes
 v = {k: tk.StringVar(value=str(cfg[k])) for k in ('device_ip', 'device_port', 'comm_key', 'printer_ip', 'paper', 'days', 'att_repeat', 'sal_repeat', 'printer_name', 'mode', 'source_dir', 'dl_min', 'dc_site', 'dc_user', 'dc_pass', 'lcd_port', 'lcd_clear')}
 dl_on = tk.BooleanVar(value=bool(cfg['dl_on']))
 auto, plain, lcdweb = tk.BooleanVar(value=cfg['autorun']), tk.BooleanVar(value=cfg['plain']), tk.BooleanVar(value=bool(cfg['lcd_web']))
-pcl = tk.BooleanVar(value=bool(cfg['pcl']))
+pcl = tk.BooleanVar(value=bool(cfg['pcl_on']))
 
 # ---- header: navy bar, logo badge, title, status pill
 hd = tk.Frame(root, bg=HEAD); hd.pack(fill='x')
@@ -474,7 +474,7 @@ def apply():
     for k in v: cfg[k] = v[k].get().strip()
     cfg['autorun'], cfg['plain'], cfg['lcd_web'] = auto.get(), plain.get(), lcdweb.get()
     cfg['dl_on'] = dl_on.get()
-    cfg['pcl'] = sb.PCL_DIRECT = pcl.get()
+    cfg['pcl_on'] = sb.PCL_DIRECT = pcl.get()
     try:
         if pc_v.get().strip().isdigit(): cfg['preview_clear'] = pc_v.get().strip()
     except NameError: pass
@@ -1383,7 +1383,7 @@ except OSError: pass
 sb.DL.update(on=bool(cfg['dl_on']), minutes=int(cfg['dl_min']) if str(cfg['dl_min']).isdigit() and int(cfg['dl_min']) > 0 else 5, user=cfg['dc_user'], pw=cfg['dc_pass'])
 sb.PREVIEW_ONLY = bool(cfg.get('preview_only'))
 set_repeat()
-sb.PCL_DIRECT = bool(cfg['pcl'])
+sb.PCL_DIRECT = bool(cfg['pcl_on'])
 sb.MACHINES = machines_from_cfg()
 sb.start_watchers()                         # checks the reports folder and the linked folder every few seconds; a new file is live in about 15-30 s
 start_tray()

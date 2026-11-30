@@ -1640,13 +1640,37 @@ def gdi_print_pair(att, sal, pname=None):
 # ---- Direct PCL printing (HP LaserJet P2035n / P2055 ...): the slip is sent in the printer's own language with NO paper size and manual feed off,
 # so the printer uses whatever it is set to and never waits for the Go button because of a size / manual feed request.
 # The layout stays inside an area that fits both A4 and Letter.
-PCL_DIRECT = True                                   # set by the window app (tick box)
+PCL_DIRECT = False                                  # set by the window app (tick box, off unless switched on)
 # Printers that do NOT understand PCL (matched against the printer and driver name): they are printed through their Windows driver instead.
 NOT_PCL = (r'pdf|xps|onenote|fax|image writer'                                                      # virtual printers
            r'|thermal|receipt|\bpos[-_ ]?\d|tm-[tum]\d|xp-\d|\b(58|80) ?mm'                         # receipt printers
            r'|deskjet|officejet(?! pro x)|ink ?tank|smart ?tank|photosmart|envy|pixma|ecotank|epson|dcp-t|mfc-t|inkjet'   # inkjet
            r'|laserjet (professional |pro )?(p10\d\d|p11\d\d|10[12]\d\b|m1[0-4]\d\d?\b|m[12][0-9]a|m1\d\dw)|m1005|\blbp ?\d{4}b?\b')   # host-based lasers
 PCL_AREA = {False: (0.1, 0.3, 7.6, 10.2), True: (0.1, 0.25, 10.2, 7.5)}   # landscape? -> left, top, width, height in inches
+
+
+def driver_version(pname):
+    """Version of the printer's Windows driver: 3 = classic, 4 = new 'class' driver. 0 = could not be read."""
+    try:
+        import ctypes
+        from ctypes import wintypes as w
+        spool = ctypes.WinDLL('winspool.drv', use_last_error=True)
+        spool.OpenPrinterW.argtypes = [w.LPCWSTR, ctypes.POINTER(w.HANDLE), ctypes.c_void_p]
+        spool.ClosePrinter.argtypes = [w.HANDLE]
+        spool.GetPrinterDriverW.argtypes = [w.HANDLE, w.LPCWSTR, w.DWORD, ctypes.c_void_p, w.DWORD, ctypes.POINTER(w.DWORD)]
+        h, need = w.HANDLE(), w.DWORD()
+        if not spool.OpenPrinterW(pname, ctypes.byref(h), None):
+            return 0
+        try:
+            spool.GetPrinterDriverW(h, None, 2, None, 0, ctypes.byref(need))
+            buf = ctypes.create_string_buffer(need.value or 1)
+            if not spool.GetPrinterDriverW(h, None, 2, buf, need.value, ctypes.byref(need)):
+                return 0
+            return w.DWORD.from_buffer(buf).value                     # DRIVER_INFO_2.cVersion
+        finally:
+            spool.ClosePrinter(h)
+    except Exception:
+        return 0
 
 
 def use_pcl(pname):
@@ -1663,7 +1687,9 @@ def use_pcl(pname):
             win32print.ClosePrinter(h)
     except Exception:
         pass
-    if re.search(NOT_PCL, f'{pname} | {driver}', re.I):
+    if re.search(NOT_PCL + r'|class driver', f'{pname} | {driver}', re.I):
+        return False
+    if driver_version(pname) != 3:          # new (version 4 / class) drivers silently throw away direct print data: use the driver instead
         return False
     return is_page_printer(pname)
 

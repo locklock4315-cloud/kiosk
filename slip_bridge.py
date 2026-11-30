@@ -1879,6 +1879,26 @@ def print_slip(text, printer_ip=None, printer_name=None):
         s.sendall(data)
 
 
+def set_auto_continue(ip, port=PRINTER_PORT):
+    """Switch 'Auto Continue' ON in a network laser printer (PJL, saved inside the printer), so it goes on by itself instead of waiting for its button.
+    -> 'ON' / 'OFF' as the printer reports it afterwards, or None when the printer gave no answer."""
+    uel = b'\x1b%-12345X'
+    answer = b''
+    with socket.create_connection((ip, port), timeout=10) as s:
+        s.sendall(uel + b'@PJL\r\n@PJL DEFAULT AUTOCONT=ON\r\n@PJL DINQUIRE AUTOCONT\r\n' + uel)
+        s.settimeout(5)
+        try:
+            while b'\x0c' not in answer and len(answer) < 4096:
+                part = s.recv(1024)
+                if not part:
+                    break
+                answer += part
+        except OSError:
+            pass
+    m = re.search(rb'AUTOCONT\s+(ON|OFF)\b', answer)
+    return m.group(1).decode() if m else None
+
+
 LATEST = {}        # machine name -> what its LCD shows now: {'seq', 'id', 'att', 'sal', 'status', 'msg', 'ts'}
 WEB = {'on': False, 'running': False, 'port': 0, 'key': '', 'clear': 20, 'error': ''}
 

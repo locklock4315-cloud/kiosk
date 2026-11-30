@@ -31,8 +31,7 @@ PORTAL = {'site': 'https://bpo.mydecibel.com/',     # Decibel portal the extensi
 PRINT_MODE = 'raw'                                  # 'raw' = ESC/POS thermal printer | 'text' = normal text via the Windows driver (any printer)
 PRINTER_NAME = ''                                  # USB / Windows printer name; empty = use the network IP above
 SALARY_PUNCH_STATE = 4                              # punch state (the machine's function key) that prints the SALARY slip
-BOTH_PUNCH_STATE = 5                                # punch state that prints BOTH slips on ONE page: Attendance slip (left) + Salary slip (right), each in its own box (None = off)
-PAIR_FRAME = True                                   # draw a box around each slip on the BOTH_PUNCH_STATE page
+BOTH_PUNCH_STATE = 5                                # punch state that prints BOTH slips in two boxes side by side (landscape page)
 ATTENDANCE_PUNCH_STATES = None                      # None = every other state (3, 0, 1 ...) prints the attendance + leave balance slip; {3} = only state 3 does (others are ignored)
 PREVIEW_ONLY = False                                # True (set by the window app, password protected): a punch only shows the attendance + salary slip, nothing prints
 PAGE_FONT_PT, PAGE_MARGIN_IN = 12, 0.5                  # text printing on a wide page (A4 / Letter on a Windows printer): font size and margin; narrow rolls use 9 pt and no margin
@@ -1478,7 +1477,7 @@ def printer_problem(h):
     return ', '.join(bad), info['cJobs']
 
 
-def _create_dc(pname):
+def _create_dc(pname, landscape=False):
     """Windows handle of a printer device context with this user's Printing preferences (ctypes: no extra module needed in the exe)."""
     import ctypes
     from ctypes import wintypes as w
@@ -1499,6 +1498,14 @@ def _create_dc(pname):
         mode = ctypes.create_string_buffer(need)
         if spool.DocumentPropertiesW(None, h, pname, mode, None, 2) < 0:                # 2 = DM_OUT_BUFFER: copy it
             raise OSError('page setup could not be read')
+        if PCL_DIRECT:                                  # 'no Go button' ticked: never ask for manual feed, take the paper from the automatic source
+            ctypes.c_uint32.from_buffer(mode, 72).value |= 0x200                        # DM_DEFAULTSOURCE (DEVMODEW byte 88)
+            ctypes.c_int16.from_buffer(mode, 88).value = 7                              # DMBIN_AUTO
+            spool.DocumentPropertiesW(None, h, pname, mode, mode, 10)
+        if landscape:                                                                   # DEVMODEW: dmFields at byte 72, dmOrientation at 76
+            ctypes.c_uint32.from_buffer(mode, 72).value |= 1                            # DM_ORIENTATION
+            ctypes.c_int16.from_buffer(mode, 76).value = 2                              # 2 = landscape
+            spool.DocumentPropertiesW(None, h, pname, mode, mode, 10)                   # let the driver check / merge the change
     finally:
         spool.ClosePrinter(h)
     hdc = gdi.CreateDCW('WINSPOOL', pname, None, mode)
@@ -1507,11 +1514,11 @@ def _create_dc(pname):
     return hdc
 
 
-def _printer_dc(pname):
+def _printer_dc(pname, landscape=False):
     """Device context that uses the page setup saved in Windows for this printer (paper size, orientation, tray, both sides ...)."""
     import win32ui
     try:
-        return win32ui.CreateDCFromHandle(_create_dc(pname))
+        return win32ui.CreateDCFromHandle(_create_dc(pname, landscape))
     except Exception as ex:
         print('  Printer page setup not read, using the driver default:', ex)
     dc = win32ui.CreateDC()
@@ -1585,13 +1592,12 @@ def gdi_print(text, pname=None):
 def pair_mode(printer_ip=None, printer_name=None):
     """True when a slip goes to a page printer (A4, Letter ...) installed in Windows: attendance + salary slip then share ONE page."""
     name = printer_name or ('' if printer_ip else PRINTER_NAME)
-    return bool(name) and is_page_printer(name)
+    return bool(name) and (use_pcl(name) or is_page_printer(name))
 
 
-def gdi_print_pair(att, sal, pname=None, frame=False):
+def gdi_print_pair(att, sal, pname=None):
     """ONE page of the printer's paper: attendance slip on the left, salary slip on the right (either may be None: the other one is printed alone).
-    frame=True: each slip sits in its own box (Attendance SLIP | Salary SLIP). The font is as big as fits (max PAGE_FONT_PT).
-    Paper too small for both side by side (font under MIN_FONT_PT): one page each."""
+    The font is as big as fits (max PAGE_FONT_PT). Paper too small for both side by side (font under MIN_FONT_PT): one page each."""
     import win32ui
     texts = [t for t in (att, sal) if t]
     if len(texts) < 2:
@@ -1603,19 +1609,16 @@ def gdi_print_pair(att, sal, pname=None, frame=False):
         width, height, dpi, wide, mx, my = _page(dc)
         cut = [t.rstrip('\n').split('\n') for t in texts]
         widths = [max(COLS, max(len(ln.rstrip()) for ln in c)) for c in cut]
-        extra, gap = (2, 2) if frame else (0, 4)                      # frame: 1 character of padding inside each box, 2 characters between the boxes
-        rows = max(_units(c) for c in cut) + (1 if frame else 0)      # frame: one blank line of padding in the box (half above, half below)
-        fit = min((width - 2 * mx) / ((sum(widths) + extra * len(widths) + gap * (len(widths) - 1)) * 0.6), (height - 2 * my) / (rows * 1.17), dpi * PAGE_FONT_PT / 72)
+        gap = 4
+        fit = min((width - 2 * mx) / ((sum(widths) + gap) * 0.6), (height - 2 * my) / (max(_units(c) for c in cut) * 1.17), dpi * PAGE_FONT_PT / 72)
         if fit >= dpi * MIN_FONT_PT / 72:
             em = int(fit)
             fonts = {k: win32ui.CreateFont({'name': 'Courier New', 'height': -h, 'weight': w}) for k, h, w in (('n', em, 400), ('b', em, 700), ('big', int(em * 1.5), 700))}
             step = int(em * 1.15)
-            ch = em * 0.6                                             # width of one character
             dc.StartDoc('Attendance + salary slip')
             dc.StartPage()
             for i, col in enumerate(cut):
-                bx = mx + int((sum(widths[:i]) + (extra + gap) * i) * ch)           # left edge of this slip's box
-                x, y = bx + int(extra / 2 * ch), my + (step // 2 if frame else 0)
+                x, y = mx + int((sum(widths[:i]) + gap * i) * 0.6 * em), my
                 for line in col:
                     line = line.rstrip()
                     k = 'big' if is_big(line) else 'b' if is_bold(line) else 'n'
@@ -1625,10 +1628,6 @@ def gdi_print_pair(att, sal, pname=None, frame=False):
                     dc.SelectObject(fonts[k])
                     dc.SetTextColor(0x0000FF if PRINT_RED and is_red(line) else 0)
                     dc.TextOut(x, y, line); y += h
-                if frame:                                            # box around the slip (same height for both)
-                    bw, bh = int((widths[i] + extra) * ch), int(rows * step)
-                    dc.SetTextColor(0)
-                    dc.MoveTo((bx, my)); dc.LineTo((bx + bw, my)); dc.LineTo((bx + bw, my + bh)); dc.LineTo((bx, my + bh)); dc.LineTo((bx, my))
             dc.EndPage()
             dc.EndDoc()
             return
@@ -1638,7 +1637,170 @@ def gdi_print_pair(att, sal, pname=None, frame=False):
         gdi_print(t, pname)
 
 
-def print_pair(att, sal, printer_ip=None, printer_name=None, frame=False):
+# ---- Direct PCL printing (HP LaserJet P2035n / P2055 ...): the slip is sent in the printer's own language with NO paper size and manual feed off,
+# so the printer uses whatever it is set to and never waits for the Go button because of a size / manual feed request.
+# The layout stays inside an area that fits both A4 and Letter.
+PCL_DIRECT = True                                   # set by the window app (tick box)
+# Printers that do NOT understand PCL (matched against the printer and driver name): they are printed through their Windows driver instead.
+NOT_PCL = (r'pdf|xps|onenote|fax|image writer'                                                      # virtual printers
+           r'|thermal|receipt|\bpos[-_ ]?\d|tm-[tum]\d|xp-\d|\b(58|80) ?mm'                         # receipt printers
+           r'|deskjet|officejet(?! pro x)|ink ?tank|smart ?tank|photosmart|envy|pixma|ecotank|epson|dcp-t|mfc-t|inkjet'   # inkjet
+           r'|laserjet (professional |pro )?(p10\d\d|p11\d\d|10[12]\d\b|m1[0-4]\d\d?\b|m[12][0-9]a|m1\d\dw)|m1005|\blbp ?\d{4}b?\b')   # host-based lasers
+PCL_AREA = {False: (0.1, 0.3, 7.6, 10.2), True: (0.1, 0.25, 10.2, 7.5)}   # landscape? -> left, top, width, height in inches
+
+
+def use_pcl(pname):
+    """Direct print for every connected page printer, except those known not to understand PCL (see NOT_PCL) and thermal rolls."""
+    if not (PCL_DIRECT and pname):
+        return False
+    driver = ''
+    try:
+        import win32print
+        h = win32print.OpenPrinter(pname)
+        try:
+            driver = win32print.GetPrinter(h, 2).get('pDriverName', '')
+        finally:
+            win32print.ClosePrinter(h)
+    except Exception:
+        pass
+    if re.search(NOT_PCL, f'{pname} | {driver}', re.I):
+        return False
+    return is_page_printer(pname)
+
+
+def _pcl_at(x, y):
+    return b'\x1b&a%dh%dV' % (round(x * 720), round(y * 720))
+
+
+def _pcl_size(lines, cols, w, h):
+    '''Largest font (points) that fits `cols` characters across `w` inches and the lines into `h` inches.'''
+    return min(PAGE_FONT_PT, w * 72 / (cols * 0.6), h * 72 / (_units(lines) * 1.17))
+
+
+def _pcl_column(lines, x, y, pt):
+    '''Slip lines printed downwards from (x, y) in Courier of `pt` points.'''
+    out, cols = [], max(len(ln.rstrip()) for ln in lines)
+    for line in lines:
+        line = line.rstrip()
+        size = pt * 1.5 if is_big(line) and len(line) * 1.5 <= max(cols, COLS) else pt
+        if line:
+            font = b'\x1b(s0p%.2fh0s%db4099T' % (120 / size, 3 if is_bold(line) else 0)      # fixed spacing Courier: the pitch sets the size
+            out.append(_pcl_at(x, y + size * 0.85 / 72) + font + line.encode('ascii', 'replace'))
+        y += (1.5 if is_big(line) else 1) * pt * 1.17 / 72
+    return b''.join(out)
+
+
+def _pcl_job(pages, landscape=False):
+    start = b'\x1b%-12345X@PJL\r\n@PJL SET MANUALFEED=OFF\r\n@PJL ENTER LANGUAGE=PCL\r\n'
+    setup = b'\x1bE\x1b&l%dO\x1b&l0E\x1b&l0L\x1b(8U' % (1 if landscape else 0)
+    return start + setup + b'\x0c'.join(pages) + b'\x1bE\x1b%-12345X'
+
+
+def pcl_slips(att, sal, boxes=False):
+    '''PCL print job. boxes: landscape page with both slips in boxes. Otherwise: the given slips side by side (or one alone) on a portrait page.'''
+    texts = [t for t in (att, sal) if t]
+    cut = [t.rstrip('\n').split('\n') for t in texts]
+    widths = [max(COLS, max(len(ln.rstrip()) for ln in c)) for c in cut]
+    x0, y0, w, h = PCL_AREA[boxes]
+    if boxes:
+        gap, line = 0.35, 0.02
+        bw = (w - gap) / 2
+        page = []
+        for i, c in enumerate(cut):
+            x = x0 + i * (bw + gap)
+            for fx, fy, fw, fh in ((x, y0, bw, line), (x, y0 + h - line, bw, line), (x, y0, line, h), (x + bw - line, y0, line, h)):
+                page.append(_pcl_at(fx, fy) + b'\x1b*c%dh%dV\x1b*c0P' % (round(fw * 720), round(fh * 720)))
+            pt = _pcl_size(c, widths[i], bw - 0.2, h - 0.2)
+            page.append(_pcl_column(c, x + max(0.1, (bw - widths[i] * 0.6 * pt / 72) / 2), y0 + 0.1, pt))
+        return _pcl_job([b''.join(page)], True)
+    if len(cut) == 2:
+        total = sum(widths) + 4
+        pt = min(_pcl_size(c, total, w, h) for c in cut)
+        if pt >= MIN_FONT_PT:
+            return _pcl_job([_pcl_column(cut[0], x0, y0, pt) + _pcl_column(cut[1], x0 + (widths[0] + 4) * 0.6 * pt / 72, y0, pt)])
+    pages = []
+    for c, cols in zip(cut, widths):
+        pt = max(MIN_FONT_PT, _pcl_size(c, cols, w, h))
+        fit = max(1, int(h * 72 / (pt * 1.17)) - 2)                 # lines per page (only matters for a very long slip)
+        step = len(c) if _units(c) * pt * 1.17 / 72 <= h + 0.001 else fit
+        pages += [_pcl_column(c[i:i + step], x0, y0, pt) for i in range(0, len(c), step)]
+    return _pcl_job(pages)
+
+
+def send_raw(h, data):
+    '''Send bytes unchanged to an open Windows printer.'''
+    import win32print
+    win32print.StartDocPrinter(h, 1, ('Slip', None, 'RAW'))
+    try:
+        win32print.StartPagePrinter(h)
+        win32print.WritePrinter(h, data)
+        win32print.EndPagePrinter(h)
+    finally:
+        win32print.EndDocPrinter(h)
+
+
+def gdi_print_boxes(att, sal, pname=None):
+    """One landscape page: attendance slip in the left box, salary slip in the right box (same paper size as set for the printer)."""
+    import win32ui
+    dc = _printer_dc(pname or PRINTER_NAME, landscape=True)
+    try:
+        width, height, dpi, wide, mx, my = _page(dc)
+        mx, my = mx // 2, my // 2                                    # the boxes use most of the page
+        gap = width // 25
+        bw, bh = (width - 2 * mx - gap) // 2, height - 2 * my
+        pad = max(4, dpi // 10)
+        pen = max(2, dpi // 150)
+        dc.StartDoc('Attendance + salary slip')
+        dc.StartPage()
+        for i, text in enumerate((att, sal)):
+            x, y = mx + i * (bw + gap), my
+            for fx, fy, fw, fh in ((x, y, bw, pen), (x, y + bh - pen, bw, pen), (x, y, pen, bh), (x + bw - pen, y, pen, bh)):
+                dc.FillSolidRect((fx, fy, fx + fw, fy + fh), 0)      # the four sides of the box
+            lines = text.rstrip('\n').split('\n')
+            cols = max(COLS, max(len(ln.rstrip()) for ln in lines))
+            em = max(1, int(min((bw - 2 * pad) / (cols * 0.6), (bh - 2 * pad) / (_units(lines) * 1.17), dpi * PAGE_FONT_PT / 72)))
+            fonts = {k: win32ui.CreateFont({'name': 'Courier New', 'height': -h, 'weight': w}) for k, h, w in (('n', em, 400), ('b', em, 700), ('big', int(em * 1.5), 700))}
+            step = int(em * 1.15)
+            tx, ty = x + max(pad, (bw - int(cols * 0.6 * em)) // 2), y + pad          # text centred in its box
+            for line in lines:
+                line = line.rstrip()
+                k = 'big' if is_big(line) else 'b' if is_bold(line) else 'n'
+                h = int(step * 1.5) if k == 'big' else step
+                if k == 'big' and len(line) * 0.9 > cols * 0.6:
+                    k = 'b'
+                dc.SelectObject(fonts[k])
+                dc.SetTextColor(0x0000FF if PRINT_RED and is_red(line) else 0)
+                dc.TextOut(tx, ty, line); ty += h
+        dc.EndPage()
+        dc.EndDoc()
+    finally:
+        dc.DeleteDC()
+
+
+def print_both(att, sal, uid, printer_ip=None, printer_name=None):
+    """Punch state BOTH_PUNCH_STATE: both slips. Page printer: two boxes on one landscape page. Thermal printer: one slip after the other."""
+    if not pair_mode(printer_ip, printer_name):
+        for t in (att, sal):
+            if t:
+                print_slip(t, printer_ip, printer_name)
+        return
+    import win32print
+    pname = printer_name or PRINTER_NAME
+    h = win32print.OpenPrinter(pname)
+    try:
+        bad, jobs = printer_problem(h)
+        if bad:
+            raise RuntimeError(f'Printer "{pname}" is {bad}. Fix it in Windows (Settings > Printers & scanners)')
+        att = att or f'ATTENDANCE SLIP\n\nID {uid} was not found\nin the reports'
+        sal = sal or f'SALARY SLIP\n\nNo salary slip for ID {uid}'
+        if use_pcl(pname): send_raw(h, pcl_slips(att, sal, boxes=True))
+        else: gdi_print_boxes(att, sal, pname)
+        print(f'  Windows print queue: {win32print.GetPrinter(h, 2)["cJobs"]} job(s) waiting')
+    finally:
+        win32print.ClosePrinter(h)
+
+
+def print_pair(att, sal, printer_ip=None, printer_name=None):
     """Attendance + salary slip on one page of a Windows printer (see pair_mode)."""
     import win32print
     pname = printer_name or PRINTER_NAME
@@ -1647,7 +1809,8 @@ def print_pair(att, sal, printer_ip=None, printer_name=None, frame=False):
         bad, jobs = printer_problem(h)
         if bad:
             raise RuntimeError(f'Printer "{pname}" is {bad}. Fix it in Windows (Settings > Printers & scanners)')
-        gdi_print_pair(att, sal, pname, frame)
+        if use_pcl(pname): send_raw(h, pcl_slips(att, sal))
+        else: gdi_print_pair(att, sal, pname)
         print(f'  Windows print queue: {win32print.GetPrinter(h, 2)["cJobs"]} job(s) waiting')
     finally:
         win32print.ClosePrinter(h)
@@ -1672,7 +1835,9 @@ def print_slip(text, printer_ip=None, printer_name=None):
             bad, jobs = printer_problem(h)
             if bad:
                 raise RuntimeError(f'Printer "{pname}" is {bad}. Fix it in Windows (Settings > Printers & scanners)')
-            if PRINT_MODE == 'text' or is_page_printer(pname):     # page printers are never sent thermal commands
+            if use_pcl(pname):
+                send_raw(h, pcl_slips(text, None))
+            elif PRINT_MODE == 'text' or is_page_printer(pname):     # page printers are never sent thermal commands
                 gdi_print(text, pname)
             else:
                 win32print.StartDocPrinter(h, 1, ('Slip', None, 'RAW'))
@@ -1699,10 +1864,7 @@ def _latest(uid, text, state, machine):
     elif state == 'notfound':  d.update(att=None, sal=None, status='', msg=nf)
     elif state == 'sshow':     d.update(att=None, sal=text, status='Printing...', msg='')
     elif state == 'snotfound': d.update(att=None, sal=None, status='', msg=snf)
-    elif state == 'pshow':     d.update(att=text[0], sal=text[1], status='Preview only', msg='' if text[0] or text[1] else nf)
-    elif state == 'bshow':     d.update(att=text[0], sal=text[1], status='Printing...', msg='' if text[0] or text[1] else nf)
-    elif state == 'bok':       d['status'] = 'Printed'
-    elif state == 'berr':      d['status'] = 'Print failed'
+    elif state in ('pshow', 'bshow'): d.update(att=text[0], sal=text[1], status='Preview only' if state == 'pshow' else 'Printing...', msg='' if text[0] or text[1] else nf)
     elif state in ('ok', 'sok'):   d['status'] = 'Printed'
     elif state in ('err', 'serr'): d['status'] = 'Print failed'
     else:
@@ -1917,33 +2079,30 @@ def live(dev=None):
                     hook(uid, (slip(uid, att.timestamp), salary_text(uid)), 'pshow', '')
                     continue
                 punch = getattr(att, 'punch', None)                      # punch state set on the machine: 0 in, 1 out, 2 break out, 3 break in, 4 OT in, 5 OT out
-                if BOTH_PUNCH_STATE is not None and punch == BOTH_PUNCH_STATE:   # BOTH slips: attendance (left) + salary (right) on ONE page
+                if punch == BOTH_PUNCH_STATE:
                     if time.time() - last.get((uid, 'both'), 0) < REPEAT['att']:
-                        print(f'{tag}{att.timestamp} ID {uid}: slips already given, next one after {REPEAT["att"] // 60} minutes')
+                        print(f'{tag}{att.timestamp} ID {uid}: slip already given, next one after {REPEAT["att"] // 60} minutes')
                         continue
                     last[(uid, 'both')] = t0 = time.time()
                     refresh()
                     hm = att.timestamp.strftime('%H:%M')
                     today[uid] = [today.get(uid, [hm])[0], hm]
                     a_txt, s_txt = slip(uid, att.timestamp), salary_text(uid)
-                    print(f'{tag}{att.timestamp} ID {uid} punch state {punch}: attendance slip {"yes" if a_txt else "NO"}, salary slip {"yes" if s_txt else "NO"}')
+                    print(f'{tag}{att.timestamp} ID {uid} punch state {punch}:', 'printing BOTH slips' if a_txt or s_txt else 'ID not found')
                     hook(uid, (a_txt, s_txt), 'bshow', '')
                     if a_txt or s_txt:
                         try:
-                            if pair_mode(pip, pname):                            # page printer (A4 ...): both slips side by side on one page
-                                print_pair(a_txt, s_txt, pip, pname, frame=PAIR_FRAME)
-                            else:                                                # thermal roll: side by side is impossible, one slip after the other
-                                for t_ in (a_txt, s_txt):
-                                    if t_:
-                                        print_slip(t_, pip, pname)
-                            hook(uid, (a_txt, s_txt), 'bok', '')
-                            STATS.update(slips=STATS['slips'] + 1, printer='OK', last=f'{att.timestamp:%H:%M:%S}  {name}  ID {uid}  attendance + salary slip')
+                            print_both(a_txt, s_txt, uid, pip, pname)
+                            if a_txt: hook(uid, a_txt, 'ok', '')
+                            if s_txt: hook(uid, s_txt, 'sok', '')
+                            STATS.update(slips=STATS['slips'] + 1, printer='OK', last=f'{att.timestamp:%H:%M:%S}  {name}  ID {uid}  both slips')
                             print(f'{tag}  both slips sent to printer in {time.time() - t0:.2f} s')
                         except Exception as ex:
                             last.pop((uid, 'both'), None)
                             STATS['printer'] = f'Error: {ex}'
                             print(f'{tag}  Printer error:', ex)
-                            hook(uid, (a_txt, s_txt), 'berr', str(ex))
+                            if a_txt: hook(uid, a_txt, 'err', str(ex))
+                            if s_txt: hook(uid, s_txt, 'serr', str(ex))
                     continue
                 salary = punch == SALARY_PUNCH_STATE
                 if not salary and ATTENDANCE_PUNCH_STATES is not None and punch not in ATTENDANCE_PUNCH_STATES:
@@ -1960,10 +2119,7 @@ def live(dev=None):
                     hook(uid, text, 'sshow' if text else 'snotfound', '')
                     if text:
                         try:
-                            if pair_mode(pip, pname):                            # A4 / office printer: salary + attendance slip on ONE page
-                                refresh(); print_pair(slip(uid, att.timestamp), text, pip, pname)
-                            else:
-                                print_slip(text, pip, pname)
+                            print_slip(text, pip, pname)                         # this punch state prints the salary slip only
                             hook(uid, text, 'sok', '')
                             STATS.update(slips=STATS['slips'] + 1, printer='OK', last=f'{att.timestamp:%H:%M:%S}  {name}  ID {uid}  salary slip')
                             print(f'{tag}  salary slip sent to printer in {time.time() - t0:.2f} s')
@@ -1981,10 +2137,7 @@ def live(dev=None):
                 hook(uid, text, 'show' if text else 'notfound', '')
                 if text:
                     try:
-                        if pair_mode(pip, pname):                                # A4 / office printer: attendance + salary slip on ONE page
-                            print_pair(text, salary_text(uid), pip, pname)
-                        else:
-                            print_slip(text, pip, pname)
+                        print_slip(text, pip, pname)                             # this punch state prints the attendance slip only
                         hook(uid, text, 'ok', '')
                         STATS.update(slips=STATS['slips'] + 1, printer='OK',
                                      last=f'{att.timestamp:%H:%M:%S}  {name}  ID {uid}  {DATA[uid]["n"]}')

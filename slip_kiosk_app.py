@@ -426,6 +426,29 @@ ttk.Checkbutton(pf, text='Start automatically with Windows', variable=auto, styl
 ttk.Checkbutton(pf, text='No Go button: direct print (all laser printers)', variable=pcl, style='Card.TCheckbutton', command=lambda: safe_apply()).grid(row=4, column=0, columnspan=3, sticky='w', pady=2)
 
 
+def auto_continue():                                   # one-time printer setting: no more waiting for the button on the printer
+    ip = v['printer_ip'].get().strip()
+    if not ip: messagebox.showinfo('Printer', 'Type the printer IP in the "Network printer (IP)" box first'); return
+    if not messagebox.askyesno('Printer', f'Switch Auto Continue ON in the printer at {ip}?\n\nUse this only for an HP / PCL laser printer. The setting is saved inside the printer.'): return
+    ac_btn.config(state='disabled')
+
+    def done(result, err):
+        ac_btn.config(state='normal')
+        if err: messagebox.showerror('Printer', f'Could not reach the printer at {ip}:\n{err}')
+        elif result == 'ON': messagebox.showinfo('Printer', 'Done: the printer reports Auto Continue = ON')
+        else: messagebox.showwarning('Printer', 'The command was sent, but the printer did not confirm it.\nPrint the printer\'s configuration page and check "Auto Continue".')
+
+    def work():
+        try: result, err = sb.set_auto_continue(ip), None
+        except Exception as e: result, err = None, str(e)
+        root.after(0, lambda: done(result, err))
+    threading.Thread(target=work, daemon=True).start()
+
+
+ac_btn = ttk.Button(pf, text='Printer: Auto Continue ON (uses the IP above)', command=auto_continue)
+ac_btn.grid(row=5, column=0, columnspan=3, sticky='w', pady=(4, 0))
+
+
 # ---- Data tab: linked folder
 af_o, af = make_card(data_page, 'Reports auto-update')
 af_o.pack(fill='x', padx=16, pady=(0, 8))

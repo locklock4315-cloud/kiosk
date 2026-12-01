@@ -72,7 +72,12 @@ LEAVE_RULES = [   # order matters: specific first, general last. Only these 17 l
     (r'iddat', 'Iddat Leave'),
     (r'lay\s*off', 'Lay Off Leave'),
 ]
-# Words in the WH remark that make the day an 'Off Day' on the slip. Public / gazetted holidays (Eid Miladun Nabi ...) are NOT here: their remark stays as it was.
+# Words in the WH remark that make the day a 'Gazetted Holiday' on the slip (add the name of any holiday that is still missing).
+HOLIDAY_WORDS = (r'gaz+[ea]t+ed', r'holiday', r'eid', r'eid[\s_-]*ul', r'milad[\w\s_-]*', r'ashura', r'(?:youm[\s_-]*e[\s_-]*)?ashoora', r'muharram',
+                 r'kashmir[\w\s_-]*day', r'pakistan[\s_-]*day', r'labou?r[\s_-]*day', r'may[\s_-]*day', r'independence[\s_-]*day', r'defen[cs]e[\s_-]*day',
+                 r'iqbal[\s_-]*day', r'quaid[\w\s_-]*', r'christmas', r'shab[\s_-]*e[\s_-]*\w+', r'youm[\w\s_-]*', r'takbeer')
+HOLIDAY = r'\b(?:' + '|'.join(HOLIDAY_WORDS) + r')\b'
+# Words in the WH remark that make the day an 'Off Day' on the slip.
 OFF_DAY_WORDS = ('off[\\s_-]*day', 'sunday', 'off[\\s_-]*saturday', 'weekly[\\s_-]*off', 'rest[\\s_-]*day')
 OFF_DAY = r'\b(?:' + '|'.join(OFF_DAY_WORDS) + r')\b'
 ABSENT = r'\babsent\b'
@@ -81,14 +86,17 @@ RED_REMARKS = ('Absent', 'Fullday Ded.')       # printed / shown in red
 
 
 def clean_remark(text):
-    """WH remark -> 'Off Day', one of the 17 leave types, 'Off Day-(Leave type)' when both are present, 'Absent', 'Fullday Ded.' or ''.
+    """WH remark -> 'Gazetted Holiday', 'Off Day', one of the 17 leave types, 'Off Day-(Leave type)' when both are present, 'Absent', 'Fullday Ded.' or ''.
     e.g. 'Sunday' / 'Off Saturday On Time-Overtime' -> 'Off Day' | '(Half Day Casual)-On Time' -> 'Half Day Casual' | 'Off Saturday Compensatory Leave' -> 'Off Day-(CP Leave)'."""
     s = str(text or '').lower()
     leave = next((name for pat, name in LEAVE_RULES if re.search(pat, s)), '')
-    if re.search(OFF_DAY, s):
+    holiday = bool(re.search(HOLIDAY, s))
+    if re.search(OFF_DAY, s) and not holiday:
         return f'Off Day-({leave})' if leave else 'Off Day'
     if leave:
         return leave
+    if holiday:
+        return 'Gazetted Holiday'
     if re.search(ABSENT, s):
         return 'Absent'
     return 'Fullday Ded.' if re.search(FULLDAY_DED, s) else ''
@@ -669,7 +677,7 @@ def refresh():
         s = sig()
         if s == SIG or s == BAD:
             return
-        key = s + [['v', 12]]                              # bump v when the parsing rules change
+        key = s + [['v', 13]]                              # bump v when the parsing rules change
         try:
             c = json.load(open(CACHE, encoding='utf-8'))
             d, span = (c['data'], c.get('span', 0)) if c['sig'] == key else (None, 0)
@@ -834,7 +842,8 @@ def sync_reports():
 DL = {'on': False, 'minutes': 5, 'user': '', 'pw': '', 'force': False, 'running': False, 'last': '-', 'next': '-', 'result': 'Auto-download not run yet'}
 DL_ERR = {'WH': '', 'LB': ''}
 DL_INFO = {'WH': '', 'LB': ''}                                             # what was asked from Decibel in the last download (shown in the window)
-CLIENT_WORD, STATUS_WORD, CYCLE_DAY = 'service tyre', 'in service', 26     # client name to pick, service status to pick, the WH period starts on the 26th of last month
+CLIENT_WORD, STATUS_WORD, CYCLE_DAY = 'service tyre', 'in service', 26     # client name to pick, service status to pick, the WH period starts on the 26th
+NEW_CYCLE_DAY = 6                                                           # until the 5th the previous period is still downloaded; it ends on the 5th
 DEBUG_PAGE = 'download_debug.html'                                          # the last page the site sent when a download failed (open it to see why)
 
 
@@ -963,11 +972,17 @@ class _Session:
 
 
 def _wh_dates(today=None):
-    """From = the 26th of LAST month, To = the last day of the CURRENT month (28 / 29 / 30 / 31), e.g. any day of Nov -> 26 Oct .. 30 Nov."""
+    """From = the 26th, To = the 5th two months later. The period moves on the 6th (NEW_CYCLE_DAY):
+    1 Dec -> 26 Oct .. 05 Dec | 6 Dec -> 26 Nov .. 05 Jan | 2 Jan -> 26 Nov .. 05 Jan. The slip itself only shows the days up to today."""
     t = (today or datetime.now()).date()
-    start = (t.replace(day=1) - timedelta(days=1)).replace(day=CYCLE_DAY)
-    end = (t.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
-    return start, end
+    first = t.replace(day=1)
+    back = 1 if t.day >= NEW_CYCLE_DAY else 2                    # months between today's month and the start month
+    for _ in range(back):
+        first = (first - timedelta(days=1)).replace(day=1)
+    end = first
+    for _ in range(2):
+        end = (end + timedelta(days=32)).replace(day=1)
+    return first.replace(day=CYCLE_DAY), end.replace(day=NEW_CYCLE_DAY - 1)
 
 
 def _debug(page, why):

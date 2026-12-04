@@ -364,8 +364,8 @@ def card(parent, title, keys, col, wrap=200):
         cardlbl[k].pack(fill='x', pady=1)
 
 
-cards_c = tk.Frame(tab_conn, bg=BG); cards_c.pack(fill='x', padx=10, pady=(12, 8))
-card(cards_c, 'Machine', ['mach', 'mach_state'], 0); card(cards_c, 'Printer', ['prn'], 1); card(cards_c, 'Activity', ['slips', 'last'], 2)
+cards_c = tk.Frame(tab_dash, bg=BG); cards_c.grid(row=2, column=0, columnspan=3, sticky='ew', padx=4, pady=(0, 6))      # Machine / Printer / Activity: bottom of the Dashboard, under the keypad and slips
+card(cards_c, 'Machine', ['mach', 'mach_state'], 0, wrap=360); card(cards_c, 'Printer', ['prn'], 1, wrap=360); card(cards_c, 'Activity', ['slips', 'last'], 2, wrap=360)
 cards_d = tk.Frame(data_page, bg=BG); cards_d.pack(fill='x', padx=10, pady=(12, 8))
 card(cards_d, 'Reports', ['wh', 'lb', 'emp', 'sal', 'sync'], 0, wrap=900)
 

@@ -364,8 +364,11 @@ def card(parent, title, keys, col, wrap=200):
         cardlbl[k].pack(fill='x', pady=1)
 
 
-cards_c = tk.Frame(tab_dash, bg=BG); cards_c.grid(row=2, column=0, columnspan=3, sticky='ew', padx=4, pady=(0, 6))      # Machine / Printer / Activity: bottom of the Dashboard, under the keypad and slips
-card(cards_c, 'Machine', ['mach', 'mach_state'], 0, wrap=360); card(cards_c, 'Printer', ['prn'], 1, wrap=360); card(cards_c, 'Activity', ['slips', 'last'], 2, wrap=360)
+info_o, info = make_card(tab_dash, px=10, py=6)          # Machine / Printer / Activity: small panel under the keypad, the slips keep the full height
+for _t, _ks in (('Machine', ('mach', 'mach_state')), ('Printer', ('prn',)), ('Activity', ('slips', 'last'))):
+    tk.Label(info, text=_t, bg='white', fg=NAVY, font=('Segoe UI', 8, 'bold')).pack(anchor='w', pady=(3, 0))
+    for _k in _ks:
+        cardlbl[_k] = tk.Label(info, textvariable=sv[_k], bg='white', fg=INK, font=('Segoe UI', 8), anchor='w', justify='left', wraplength=250); cardlbl[_k].pack(fill='x')
 cards_d = tk.Frame(data_page, bg=BG); cards_d.pack(fill='x', padx=10, pady=(12, 8))
 card(cards_d, 'Reports', ['wh', 'lb', 'emp', 'sal', 'sync'], 0, wrap=900)
 
@@ -729,7 +732,8 @@ left.config(width=290); left.pack_propagate(False)                     # small k
 mid_o, mid = make_card(tab_dash, px=14, py=14)
 right_o, right = make_card(tab_dash, px=14, py=14)
 left_o.grid(row=1, column=0, sticky='ns', padx=(10, 0), pady=8)
-mid_o.grid(row=1, column=1, sticky='nsew', padx=(10, 5), pady=8); right_o.grid(row=1, column=2, sticky='nsew', padx=(5, 10), pady=8)
+mid_o.grid(row=1, column=1, rowspan=2, sticky='nsew', padx=(10, 5), pady=8); right_o.grid(row=1, column=2, rowspan=2, sticky='nsew', padx=(5, 10), pady=8)
+info_o.grid(row=2, column=0, sticky='new', padx=(10, 0), pady=(0, 8))
 apply_keypad()
 
 top_l = tk.Frame(left, bg='white'); top_l.pack(fill='x', pady=(0, 6))
@@ -1384,7 +1388,7 @@ def poll():
     dot = {True: '\u25cf', False: '\u25cb'}                 # filled = connected
     sv['mach'].set('\n'.join(dot[bool(ms_.get(m['name']))] + ' ' + m['name'] + '  ' + m['ip'] for m in sb.MACHINES) or 'No machine switched on')
     sv['mach_state'].set(f'Connected: {n_ok} of {len(sb.MACHINES)}')
-    cardlbl['mach_state'].config(fg=INK if n_ok else PRIMARY, font=('Segoe UI', 10, 'bold'))
+    cardlbl['mach_state'].config(fg=INK if n_ok else PRIMARY, font=('Segoe UI', 8, 'bold'))
     sv['prn'].set((f'Network {cfg["printer_ip"]}' if cfg['mode'] == 'network' else f'USB / Windows\n{cfg["printer_name"] or "(none selected)"}') + f'\nLast print: {S["printer"]}')
     f = lambda k: f'{k} report: ' + (f'{dts[k]:%d %b %Y}' if k in dts else 'not loaded')
     sv['sync'].set(f'Auto-check: every few seconds - {sb.SYNC["result"]}')

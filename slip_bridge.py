@@ -1838,6 +1838,7 @@ def gdi_print_boxes(att, sal, pname=None):
             x, y = mx + i * (bw + gap), my
             for fx, fy, fw, fh in ((x, y, bw, pen), (x, y + bh - pen, bw, pen), (x, y, pen, bh), (x + bw - pen, y, pen, bh)):
                 dc.FillSolidRect((fx, fy, fx + fw, fy + fh), 0)      # the four sides of the box
+            dc.SetBkColor(0xFFFFFF); dc.SetBkMode(1)                 # FillSolidRect leaves a black text background behind: back to white / transparent (else the text prints as black bars)
             lines = text.rstrip('\n').split('\n')
             cols = max(COLS, max(len(ln.rstrip()) for ln in lines))
             em = max(1, int(min((bw - 2 * pad) / (cols * 0.6), (bh - 2 * pad) / (_units(lines) * 1.17), dpi * PAGE_FONT_PT / 72)))

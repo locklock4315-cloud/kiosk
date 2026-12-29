@@ -56,7 +56,7 @@ except Exception:
 
 DEFAULT_MACHINES = [{'on': True, 'name': f'Machine {i}', 'ip': f'192.168.1.{100 + i}', 'port': '4370', 'key': '0', 'pip': '', 'screen': 0} for i in range(1, 6)]
 cfg = {'device_ip': '192.168.1.201', 'device_port': '4370', 'comm_key': '0', 'printer_ip': '192.168.1.250',
-       'paper': '57', 'days': '30', 'att_repeat': '10', 'sal_repeat': '10', 'mode': 'network', 'printer_name': '', 'source_dir': '', 'dl_on': True, 'dl_min': '5', 'dc_site': 'https://bpo.mydecibel.com/', 'dc_user': 'ST.404473', 'dc_pass': 'Ahmed!@4190', 'plain': False, 'pcl_on': False, 'autorun': False, 'preview_only': False, 'show_keypad': False,
+       'paper': '57', 'days': '30', 'att_repeat': '10', 'sal_repeat': '10', 'mode': 'network', 'printer_name': '', 'source_dir': '', 'dl_on': True, 'dl_min': '5', 'dc_site': 'https://bpo.mydecibel.com/', 'dc_user': 'ST.404473', 'dc_pass': 'Ahmed!@4190', 'plain': False, 'pcl_on': False, 'thermal_ip': '', 'thermal_name': '', 'autorun': False, 'preview_only': False, 'show_keypad': False, 'show_salary': True,
        'machines': DEFAULT_MACHINES, 'lcd_web': False, 'lcd_port': '8080', 'lcd_clear': '20', 'preview_clear': '30', 'lcd_key': ''}
 if os.path.exists(CFG):
     cfg.update(json.load(open(CFG)))
@@ -266,7 +266,7 @@ _l, _t, _r, _b = _work_area(); _sw, _sh = _r - _l, _b - _t
 _w, _h = min(1240, _sw - 24), min(820, _sh - 60)       # 60 px = title bar + window borders
 root.geometry(f'{_w}x{_h}+{_l + (_sw - _w) // 2}+{_t + max(0, (_sh - _h - 50) // 3)}'); root.minsize(min(980, _w), min(600, _h)); root.after(300, root.focus_force)
 root.protocol('WM_DELETE_WINDOW', lambda: root.iconify())   # X button minimizes to taskbar, never closes
-v = {k: tk.StringVar(value=str(cfg[k])) for k in ('device_ip', 'device_port', 'comm_key', 'printer_ip', 'paper', 'days', 'att_repeat', 'sal_repeat', 'printer_name', 'mode', 'source_dir', 'dl_min', 'dc_site', 'dc_user', 'dc_pass', 'lcd_port', 'lcd_clear')}
+v = {k: tk.StringVar(value=str(cfg[k])) for k in ('device_ip', 'device_port', 'comm_key', 'printer_ip', 'paper', 'days', 'att_repeat', 'sal_repeat', 'printer_name', 'mode', 'source_dir', 'dl_min', 'dc_site', 'dc_user', 'dc_pass', 'lcd_port', 'lcd_clear', 'thermal_ip', 'thermal_name')}
 dl_on = tk.BooleanVar(value=bool(cfg['dl_on']))
 auto, plain, lcdweb = tk.BooleanVar(value=cfg['autorun']), tk.BooleanVar(value=cfg['plain']), tk.BooleanVar(value=bool(cfg['lcd_web']))
 pcl = tk.BooleanVar(value=bool(cfg['pcl_on']))
@@ -416,6 +416,11 @@ ttk.Radiobutton(pf, text='USB / Windows printer', variable=v['mode'], value='usb
 cb = ttk.Combobox(pf, textvariable=v['printer_name'], values=printers(), width=30, state='readonly'); cb.grid(row=1, column=1, sticky='ew', padx=(14, 0), pady=5)
 cb.bind('<<ComboboxSelected>>', lambda e: v['mode'].set('usb'))      # page printers (A4, Letter ...) are detected by the engine and follow their Windows page setup
 ttk.Button(pf, text='Refresh', command=lambda: cb.config(values=printers())).grid(row=1, column=2, padx=(8, 0))
+ttk.Label(pf, text='Punch state 6 thermal printer: IP', style='Card.TLabel').grid(row=4, column=0, sticky='w', pady=(8, 2))
+ttk.Entry(pf, textvariable=v['thermal_ip'], width=22).grid(row=4, column=1, sticky='ew', padx=(14, 0), pady=(8, 2))
+ttk.Label(pf, text='or Windows thermal printer', style='Card.TLabel').grid(row=5, column=0, sticky='w', pady=2)
+cb2 = ttk.Combobox(pf, textvariable=v['thermal_name'], values=printers(), width=30, state='readonly'); cb2.grid(row=5, column=1, sticky='ew', padx=(14, 0), pady=2)
+ttk.Button(pf, text='Clear', command=lambda: (v['thermal_ip'].set(''), v['thermal_name'].set(''))).grid(row=5, column=2, padx=(8, 0))
 def open_queue():
     n = v['printer_name'].get().strip()
     if not n: messagebox.showinfo('Print queue', 'Select a USB / Windows printer first'); return
@@ -498,6 +503,7 @@ def apply():
     cfg['autorun'], cfg['plain'], cfg['lcd_web'] = auto.get(), plain.get(), lcdweb.get()
     cfg['dl_on'] = dl_on.get()
     cfg['pcl_on'] = sb.PCL_DIRECT = pcl.get()
+    sb.THERMAL_IP, sb.THERMAL_NAME = cfg['thermal_ip'], cfg['thermal_name']
     try:
         if pc_v.get().strip().isdigit(): cfg['preview_clear'] = pc_v.get().strip()
     except NameError: pass
@@ -698,6 +704,25 @@ preview_only = tk.BooleanVar(value=bool(cfg.get('preview_only')))
 show_keypad = tk.BooleanVar(value=bool(cfg.get('show_keypad')))
 
 
+show_sal = tk.BooleanVar(value=bool(cfg.get('show_salary', True)))
+
+
+def apply_salary_panel():                             # Salary Slip panel on the Dashboard: shown while the box is ticked (slips still print as set by the punch state)
+    if show_sal.get():
+        right_o.grid(); tab_dash.columnconfigure(2, weight=1, uniform='d')
+    else:
+        right_o.grid_remove(); tab_dash.columnconfigure(2, weight=0, uniform='')
+
+
+def toggle_salary_panel():                            # password protected, like the keypad box
+    want = show_sal.get()
+    if not confirm_exit_password('Password required', 'Enter password to change this setting', 'OK'):
+        show_sal.set(not want); return
+    cfg['show_salary'] = want; apply_salary_panel()
+    try: json.dump(cfg, open(CFG, 'w'))
+    except OSError: pass
+
+
 def apply_keypad():                                   # keypad panel on the left of the Dashboard: shown while the box is ticked
     if show_keypad.get(): left_o.grid()
     else: left_o.grid_remove()
@@ -713,6 +738,7 @@ def toggle_keypad():                                  # password protected: a wr
 
 
 ttk.Checkbutton(dbar, text='Show KeyPad', variable=show_keypad, command=toggle_keypad, style='Card.TCheckbutton').pack(side='left', padx=(0, 18))
+ttk.Checkbutton(dbar, text='Show Salary Slip', variable=show_sal, command=toggle_salary_panel, style='Card.TCheckbutton').pack(side='left', padx=(0, 18))
 tk.Label(dbar, textvariable=dash_id, font=('Segoe UI', 13, 'bold'), fg=NAVY, bg=BG).pack(side='left')
 
 
@@ -734,7 +760,7 @@ right_o, right = make_card(tab_dash, px=14, py=14)
 left_o.grid(row=1, column=0, sticky='ns', padx=(10, 0), pady=8)
 mid_o.grid(row=1, column=1, rowspan=2, sticky='nsew', padx=(10, 5), pady=8); right_o.grid(row=1, column=2, rowspan=2, sticky='nsew', padx=(5, 10), pady=8)
 info_o.grid(row=2, column=0, sticky='new', padx=(10, 0), pady=(0, 8))
-apply_keypad()
+apply_keypad(); apply_salary_panel()
 
 top_l = tk.Frame(left, bg='white'); top_l.pack(fill='x', pady=(0, 6))
 tk.Label(top_l, text='Employee ID', font=('Segoe UI', 12, 'bold'), fg=NAVY, bg='white').pack(anchor='w')
@@ -1410,6 +1436,7 @@ sb.DL.update(on=bool(cfg['dl_on']), minutes=int(cfg['dl_min']) if str(cfg['dl_mi
 sb.PREVIEW_ONLY = bool(cfg.get('preview_only'))
 set_repeat()
 sb.PCL_DIRECT = bool(cfg['pcl_on'])
+sb.THERMAL_IP, sb.THERMAL_NAME = str(cfg.get('thermal_ip', '')).strip(), str(cfg.get('thermal_name', '')).strip()
 sb.MACHINES = machines_from_cfg()
 sb.start_watchers()                         # checks the reports folder and the linked folder every few seconds; a new file is live in about 15-30 s
 start_tray()

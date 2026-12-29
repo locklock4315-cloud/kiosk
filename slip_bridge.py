@@ -31,6 +31,10 @@ PORTAL = {'site': 'https://bpo.mydecibel.com/',     # Decibel portal the extensi
 PRINT_MODE = 'raw'                                  # 'raw' = ESC/POS thermal printer | 'text' = normal text via the Windows driver (any printer)
 PRINTER_NAME = ''                                  # USB / Windows printer name; empty = use the network IP above
 SALARY_PUNCH_STATE = 4                              # punch state (the machine's function key) that prints the SALARY slip
+COMPACT_PUNCH_STATE = 6                             # punch state that prints attendance + leave balance + salary as ONE small, tight slip on a thermal printer
+THERMAL_IP, THERMAL_NAME = '', ''                   # the thermal printer for that slip (network IP or Windows name); both empty = the machine's / default printer
+COMPACT_LINE_DOTS = 18                              # line pitch of the compact slip in dots (font B is 17 dots high; 20 = a little airier)
+COMPACT_FEED = 2                                    # line feeds before the cut of the compact slip
 BOTH_PUNCH_STATE = 5                                # punch state that prints BOTH slips in two boxes side by side (landscape page)
 ATTENDANCE_PUNCH_STATES = None                      # None = every other state (3, 0, 1 ...) prints the attendance + leave balance slip; {3} = only state 3 does (others are ignored)
 PREVIEW_ONLY = False                                # True (set by the window app, password protected): a punch only shows the attendance + salary slip, nothing prints
@@ -1883,6 +1887,124 @@ def print_both(att, sal, uid, printer_ip=None, printer_name=None):
         win32print.ClosePrinter(h)
 
 
+REM_SHORT = (('off day', 'OFF'), ('gazetted', 'GH'), ('absent', 'ABS'), ('fullday', 'FD'), ('half', 'HD'), ('casual', 'CL'), ('sick', 'SL'), ('annual', 'AL'))
+
+
+def compact_slip(uid, ts):
+    """Attendance + leave balance + salary as ONE very compact text for a thermal roll (font B: about 42 characters on 57 mm, 53 on 80 mm).
+    Two days per line, short remark codes, no blank lines. A line starting with \\x01 is printed bold. None when the ID is in neither report."""
+    uid = eid(uid)
+    e, rec = DATA.get(uid), SALARY.get(uid)
+    if not e and not rec:
+        return None
+    W = COLS * 4 // 3
+    col = (W - 1) // 2
+    L = '-' * W
+    o = []
+    def cells(items):                                   # two entries per line; an entry too long for half a line gets a line of its own
+        i = 0
+        while i < len(items):
+            a = items[i]
+            b = items[i + 1] if i + 1 < len(items) else None
+            if b is not None and len(a) <= col and len(b) <= W - col - 1:
+                o.append(a.ljust(col) + ' ' + b); i += 2
+            else:
+                o.append(a[:W]); i += 1
+    name = (e or {}).get('n') or (rec or {}).get('name', '')
+    o.append('\x01' + f'{name[:W - 14]} {uid}'.ljust(W - 12) + f' {ts:%d%b %H:%M}')
+    if e:
+        day = f'{datetime.now():%Y-%m-%d}'
+        past = [a for a in e['att'] if len(a) <= 8 or a[8] < day
+                or a[8] == day and (a[1] or a[2] or clean_remark(a[3]) not in ('', 'Absent', 'Fullday Ded.'))]
+        rows = past[-max(DAYS, min(SPAN[0], MAX_SPAN)):]
+        used, items = {}, []
+        for a in rows:
+            d = f'{a[8][8:]}/{a[8][5:7]}' if len(a) > 8 and a[8] else a[0][:5]
+            rem = (a[6] if len(a) > 6 else clean_remark(a[3])) or ''
+            code = rem
+            for key, sh in REM_SHORT:
+                if key in rem.lower():
+                    code = sh; used[sh] = rem; break
+            if a[1] or a[2]:
+                fl = ''.join(a[4].split()) if len(a) > 4 else ''
+                t = f'{d} {a[1] or "--"}-{a[2] or "--"}' + (' ' + fl if fl else '')
+                ot = a[7] if len(a) > 7 else ''
+                if ot and len(t) + 1 + len(ot) <= col: t += ' ' + ot
+                if code and len(t) + 1 + len(code) <= col: t += ' ' + code
+                items.append(t)
+            else:
+                items.append(f'{d} {code}'.rstrip())
+        if uid in today:
+            f, l = today[uid]
+            items.append(f'Now {f}-{l if l != f else "--"}')
+        cells(items)
+        if used:
+            import textwrap
+            o += textwrap.wrap(' '.join(f'{k}={v}' for k, v in used.items()), W)
+        o.append(f'Late {sum("L" in a[4].split() for a in rows)} Early {sum("E" in a[4].split() for a in rows)}   (L=late E=early)')
+        if e.get('lv'):
+            o.append('\x01' + 'Leave Allowed/Used/Left')
+            cells([f'{k[:6]} {v[0]:g}/{v[1]:g}/{v[2]:g}' for k, v in e['lv'].items()])
+    if rec:
+        o.append(L)
+        top = ' '.join(str(rec.get(k, '')) for k in ('dept', 'pos') if rec.get(k))
+        o.append('\x01' + f'SALARY {rec.get("month", "")}'.strip())
+        if top: o.append(top[:W])
+        def pairs(rows):
+            out = []
+            for lab, amt in rows:
+                lab = re.sub(r'^Earned\s+', '', lab)
+                lab = re.sub(r'\(Hrs:\s*(\d+)\)', r'(\1h)', re.sub(r'\(Days:\s*(\d+)\)', r'(\1d)', lab))
+                amt = str(amt)
+                room = col - len(amt) - 1
+                if len(lab) > room: lab = re.sub(r'\s*\(.*?\)', '', lab)          # drop (26d) when the label does not fit
+                out.append((lab if len(lab) <= room else lab[:max(1, room - 1)] + '.').ljust(col - len(amt)) + amt)
+            return out
+        if rec.get('earn'): cells(pairs(rec['earn']))
+        if rec.get('ded'):
+            o.append('Deductions:'); cells(pairs(rec['ded']))
+        o.append((f'Gross {_amount(rec["gross"])} ' if rec.get('gross') else '') + f'Earn {rec.get("te", "")} Ded {rec.get("td", "") or "0"}')
+        o.append('\x01' + f'NET SALARY: {rec.get("net", "")}')
+        extra = [f'{k} {v}' for k, v in (rec.get('tax') or {}).items() if str(v).strip('0,.') != '']
+        extra += [f'{k} {v}' for k, v in (rec.get('pf') or {}).items()]
+        if extra:
+            import textwrap
+            o += textwrap.wrap(' | '.join(extra), W)
+        for nm, opening, ded, bal, left in rec.get('loans', []):
+            o.append(f'Loan {nm}: ded {ded} bal {bal} ({left} left)'[:W])
+    return '\n'.join(o)
+
+
+def print_compact(text, printer_ip=None, printer_name=None):
+    """Compact slip on a thermal printer: font B (small), very tight line spacing, short feed, cut. Uses THERMAL_IP / THERMAL_NAME, else the machine's / default printer."""
+    if THERMAL_IP or THERMAL_NAME:
+        printer_ip, printer_name = THERMAL_IP or None, (THERMAL_NAME or None) if not THERMAL_IP else None
+    pname, pip = (printer_name, PRINTER_IP) if printer_name else ('', printer_ip) if printer_ip else (PRINTER_NAME, PRINTER_IP)
+    lines = text.split('\n')
+    body = b'\n'.join((b'\x1bE\x01' + ln[1:].encode('ascii', 'replace') + b'\x1bE\x00') if ln.startswith('\x01') else ln.encode('ascii', 'replace') for ln in lines)
+    data = b'\x1b@\x1bM\x01\x1b3' + bytes([COMPACT_LINE_DOTS]) + body + b'\n' * COMPACT_FEED + b'\x1d\x56\x00'
+    if pname:
+        import win32print
+        h = win32print.OpenPrinter(pname)
+        try:
+            bad, jobs = printer_problem(h)
+            if bad:
+                raise RuntimeError(f'Printer "{pname}" is {bad}. Fix it in Windows (Settings > Printers & scanners)')
+            if PRINT_MODE == 'text' or is_page_printer(pname):
+                gdi_print(text.replace('\x01', ''), pname)
+            else:
+                win32print.StartDocPrinter(h, 1, ('Slip', None, 'RAW'))
+                win32print.StartPagePrinter(h)
+                win32print.WritePrinter(h, data)
+                win32print.EndPagePrinter(h)
+                win32print.EndDocPrinter(h)
+        finally:
+            win32print.ClosePrinter(h)
+        return
+    with socket.create_connection((pip, PRINTER_PORT), timeout=10) as s:
+        s.sendall(data)
+
+
 def print_pair(att, sal, printer_ip=None, printer_name=None):
     """Attendance + salary slip on one page of a Windows printer (see pair_mode)."""
     import win32print
@@ -2182,6 +2304,29 @@ def live(dev=None):
                     hook(uid, (slip(uid, att.timestamp), salary_text(uid)), 'pshow', '')
                     continue
                 punch = getattr(att, 'punch', None)                      # punch state set on the machine: 0 in, 1 out, 2 break out, 3 break in, 4 OT in, 5 OT out
+                if punch == COMPACT_PUNCH_STATE:
+                    if time.time() - last.get((uid, 'th'), 0) < REPEAT['att']:
+                        print(f'{tag}{att.timestamp} ID {uid}: slip already given, next one after {REPEAT["att"] // 60} minutes')
+                        continue
+                    last[(uid, 'th')] = t0 = time.time()
+                    refresh()
+                    hm = att.timestamp.strftime('%H:%M')
+                    today[uid] = [today.get(uid, [hm])[0], hm]
+                    c_txt = compact_slip(uid, att.timestamp)
+                    print(f'{tag}{att.timestamp} ID {uid} punch state {punch}:', 'printing the COMPACT thermal slip' if c_txt else 'ID not found')
+                    hook(uid, (slip(uid, att.timestamp), salary_text(uid)), 'bshow', '')
+                    if c_txt:
+                        try:
+                            print_compact(c_txt, pip, pname)
+                            hook(uid, c_txt, 'ok', '')
+                            STATS.update(slips=STATS['slips'] + 1, printer='OK', last=f'{att.timestamp:%H:%M:%S}  {name}  ID {uid}  compact slip')
+                            print(f'{tag}  compact slip sent to printer in {time.time() - t0:.2f} s ({len(c_txt.splitlines())} lines)')
+                        except Exception as ex:
+                            last.pop((uid, 'th'), None)
+                            STATS['printer'] = f'Error: {ex}'
+                            print(f'{tag}  Printer error:', ex)
+                            hook(uid, c_txt, 'err', str(ex))
+                    continue
                 if punch == BOTH_PUNCH_STATE:
                     if time.time() - last.get((uid, 'both'), 0) < REPEAT['att']:
                         print(f'{tag}{att.timestamp} ID {uid}: slip already given, next one after {REPEAT["att"] // 60} minutes')

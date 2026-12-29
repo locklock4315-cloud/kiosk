@@ -704,20 +704,20 @@ preview_only = tk.BooleanVar(value=bool(cfg.get('preview_only')))
 show_keypad = tk.BooleanVar(value=bool(cfg.get('show_keypad')))
 
 
-show_sal = tk.BooleanVar(value=bool(cfg.get('show_salary', True)))
+sal_visible = tk.BooleanVar(value=bool(cfg.get('show_salary', True)))
 
 
 def apply_salary_panel():                             # Salary Slip panel on the Dashboard: shown while the box is ticked (slips still print as set by the punch state)
-    if show_sal.get():
+    if sal_visible.get():
         right_o.grid(); tab_dash.columnconfigure(2, weight=1, uniform='d')
     else:
         right_o.grid_remove(); tab_dash.columnconfigure(2, weight=0, uniform='')
 
 
 def toggle_salary_panel():                            # password protected, like the keypad box
-    want = show_sal.get()
+    want = sal_visible.get()
     if not confirm_exit_password('Password required', 'Enter password to change this setting', 'OK'):
-        show_sal.set(not want); return
+        sal_visible.set(not want); return
     cfg['show_salary'] = want; apply_salary_panel()
     try: json.dump(cfg, open(CFG, 'w'))
     except OSError: pass
@@ -738,7 +738,7 @@ def toggle_keypad():                                  # password protected: a wr
 
 
 ttk.Checkbutton(dbar, text='Show KeyPad', variable=show_keypad, command=toggle_keypad, style='Card.TCheckbutton').pack(side='left', padx=(0, 18))
-ttk.Checkbutton(dbar, text='Show Salary Slip', variable=show_sal, command=toggle_salary_panel, style='Card.TCheckbutton').pack(side='left', padx=(0, 18))
+ttk.Checkbutton(dbar, text='Show Salary Slip', variable=sal_visible, command=toggle_salary_panel, style='Card.TCheckbutton').pack(side='left', padx=(0, 18))
 tk.Label(dbar, textvariable=dash_id, font=('Segoe UI', 13, 'bold'), fg=NAVY, bg=BG).pack(side='left')
 
 

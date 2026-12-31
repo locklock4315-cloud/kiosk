@@ -1443,7 +1443,7 @@ def start_watchers():
     threading.Thread(target=loop, args=(refresh_salary, 5), daemon=True).start()         # salary slip PDFs (read once, then cached)
 
 
-def slip(uid, ts):
+def slip_classic(uid, ts):
     """Attendance + leave balance slip, compact for 57 mm paper (32 characters): Date, Shift, In, Out, Calculated Overtime, Remarks."""
     import textwrap
     uid = eid(uid)
@@ -1868,9 +1868,8 @@ def gdi_print_boxes(att, sal, pname=None):
 def print_both(att, sal, uid, printer_ip=None, printer_name=None):
     """Punch state BOTH_PUNCH_STATE: both slips. Page printer: two boxes on one landscape page. Thermal printer: one slip after the other."""
     if not pair_mode(printer_ip, printer_name):
-        for t in (att, sal):
-            if t:
-                print_slip(t, printer_ip, printer_name)
+        if att: print_compact(att, printer_ip, printer_name, thermal=False)
+        if sal: print_slip(sal, printer_ip, printer_name)
         return
     import win32print
     pname = printer_name or PRINTER_NAME
@@ -1891,13 +1890,20 @@ def print_both(att, sal, uid, printer_ip=None, printer_name=None):
 REM_SHORT = (('off day', 'OFF'), ('gazetted', 'GH'), ('absent', 'ABS'), ('fullday', 'FD'), ('half', 'HD'), ('casual', 'CL'), ('sick', 'SL'), ('annual', 'AL'))
 
 
-def compact_slip(uid, ts):
+def slip(uid, ts):
+    """Attendance + leave balance slip in the compact table format (no salary): same look as the compact thermal slip, small font, one line per day."""
+    return compact_slip(uid, ts, salary=False)
+
+
+def compact_slip(uid, ts, salary=True):
     """Attendance + leave balance + salary as ONE very compact text for a thermal roll (font B: about 42 characters on 57 mm, 53 on 80 mm).
     Two days per line, short remark codes, no blank lines. A line starting with \\x01 is printed bold. None when the ID is in neither report."""
     uid = eid(uid)
     e, rec = DATA.get(uid), SALARY.get(uid)
-    if not e and not rec:
+    if not e and (not rec or not salary):
         return None
+    dept = (rec or {}).get('dept', '')
+    if not salary: rec = None                          # attendance slip: no salary information (only the department in the header)
     W = COLS * 4 // 3
     col = (W - 1) // 2
     L = '-' * W
@@ -1912,7 +1918,6 @@ def compact_slip(uid, ts):
             else:
                 o.append(a[:W]); i += 1
     name = (e or {}).get('n') or (rec or {}).get('name', '')
-    dept = (rec or {}).get('dept', '')
     o.append('\x01' + name[:W])
     o.append(f'ID {uid}'.ljust(W // 2) + f'Print {ts:%d %b %H:%M}'.rjust(W - W // 2))
     if dept: o.append(f'Dept: {dept}'[:W])
@@ -1971,16 +1976,17 @@ def compact_slip(uid, ts):
             o += textwrap.wrap(' | '.join(extra), W)
         for nm, opening, ded, bal, left in rec.get('loans', []):
             o.append(f'Loan {nm}: ded {ded} bal {bal} ({left} left)'[:W])
-    return '\n'.join(o)
+    return '\n'.join(o).replace('\x01', '') if not salary else '\n'.join(o)
 
 
-def print_compact(text, printer_ip=None, printer_name=None):
+def print_compact(text, printer_ip=None, printer_name=None, thermal=True):
     """Compact slip on a thermal printer: font B (small), very tight line spacing, short feed, cut. Uses THERMAL_IP / THERMAL_NAME, else the machine's / default printer."""
-    if THERMAL_IP or THERMAL_NAME:
+    if thermal and (THERMAL_IP or THERMAL_NAME):
         printer_ip, printer_name = THERMAL_IP or None, (THERMAL_NAME or None) if not THERMAL_IP else None
     pname, pip = (printer_name, PRINTER_IP) if printer_name else ('', printer_ip) if printer_ip else (PRINTER_NAME, PRINTER_IP)
     lines = text.split('\n')
-    body = b'\n'.join((b'\x1bE\x01' + ln[1:].encode('ascii', 'replace') + b'\x1bE\x00') if ln.startswith('\x01') else ln.encode('ascii', 'replace') for ln in lines)
+    bold = lambda i, ln: ln.startswith('\x01') or i == 0 or ln.startswith(('Date ', 'LEAVE', 'SALARY', 'NET SALARY')) or ln.split(' ', 1)[-1].strip() in ('Absent', 'Fullday Ded.')
+    body = b'\n'.join((b'\x1bE\x01' + ln.lstrip('\x01').encode('ascii', 'replace') + b'\x1bE\x00') if bold(i, ln) else ln.encode('ascii', 'replace') for i, ln in enumerate(lines))
     data = b'\x1b@\x1bM\x01\x1b3' + bytes([COMPACT_LINE_DOTS]) + body + b'\n' * COMPACT_FEED + b'\x1d\x56\x00'
     if pname:
         import win32print
@@ -2386,7 +2392,7 @@ def live(dev=None):
                     hook(uid, text, 'show' if text else 'notfound', '')
                     if text:
                         try:
-                            print_slip(text, pip, pname)                             # this punch state prints the attendance slip only
+                            print_compact(text, pip, pname, thermal=False)           # this punch state prints the attendance slip only (compact table, small font)
                             hook(uid, text, 'ok', '')
                             STATS.update(slips=STATS['slips'] + 1, printer='OK',
                                          last=f'{att.timestamp:%H:%M:%S}  {name}  ID {uid}  {DATA[uid]["n"]}')

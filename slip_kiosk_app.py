@@ -759,7 +759,7 @@ def toggle_preview_only():                            # password protected: a wr
     except OSError: pass
 
 
-ttk.Checkbutton(dbar, text='Preview only: a punch on the machine shows both slips but prints nothing until Print slip is pressed', variable=preview_only,
+ttk.Checkbutton(dbar, text='Preview only: punch shows slips, prints nothing until Print slip', variable=preview_only,
                 command=toggle_preview_only, style='Card.TCheckbutton').pack(side='right')
 left_o, left = make_card(tab_dash, px=12, py=12)
 left.config(width=290); left.pack_propagate(False)                     # small keypad panel on the left of the Dashboard
@@ -1014,7 +1014,7 @@ def print_now():                                      # attendance + leave balan
             if sb.pair_mode(*pr):                          # Windows printer / A4: attendance + salary slip on ONE page
                 sb.print_pair(ta, ts_, *pr); dash_q.put(('ok', t))
                 if ts_: dash_q.put(('sok', ts_))
-            else: sb.print_slip(t, *pr); dash_q.put(('ok', t))
+            else: sb.print_compact(t, *pr, thermal=False); dash_q.put(('ok', t))
         except Exception as e: dash_q.put(('err', str(e)))
     threading.Thread(target=work, daemon=True).start()
 
@@ -1320,7 +1320,7 @@ class LcdWindow:
         def work():
             try:
                 if sb.pair_mode(pip, pname): sb.print_pair(self.cur['att'], self.cur['sal'], pip, pname)
-                else: sb.print_slip(t, pip, pname)
+                else: (sb.print_compact(t, pip, pname, thermal=False) if which == 'att' else sb.print_slip(t, pip, pname))
                 ok, err = True, ''
             except Exception as e: ok, err = False, str(e)
             root.after(0, lambda: self.printed(p, ok, err))

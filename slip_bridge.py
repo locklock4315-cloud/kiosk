@@ -31,6 +31,7 @@ PORTAL = {'site': 'https://bpo.mydecibel.com/',     # Decibel portal the extensi
 PRINT_MODE = 'raw'                                  # 'raw' = ESC/POS thermal printer | 'text' = normal text via the Windows driver (any printer)
 PRINTER_NAME = ''                                  # USB / Windows printer name; empty = use the network IP above
 SALARY_PUNCH_STATE = 4                              # punch state (the machine's function key) that prints the SALARY slip
+FORCE_FORMATS = set()                              # set by the window app: {'att', 'sal', 'both', 'compact'} ticked boxes; those slips print on EVERY punch whatever its punch state; empty = the punch state decides
 COMPACT_PUNCH_STATE = 6                             # punch state that prints attendance + leave balance + salary as ONE small, tight slip on a thermal printer
 THERMAL_IP, THERMAL_NAME = '', ''                   # the thermal printer for that slip (network IP or Windows name); both empty = the machine's / default printer
 COMPACT_LINE_DOTS = 18                              # line pitch of the compact slip in dots (font B is 17 dots high; 20 = a little airier)
@@ -1911,40 +1912,38 @@ def compact_slip(uid, ts):
             else:
                 o.append(a[:W]); i += 1
     name = (e or {}).get('n') or (rec or {}).get('name', '')
-    o.append('\x01' + f'{name[:W - 14]} {uid}'.ljust(W - 12) + f' {ts:%d%b %H:%M}')
+    dept = (rec or {}).get('dept', '')
+    o.append('\x01' + name[:W])
+    o.append(f'ID {uid}'.ljust(W // 2) + f'Print {ts:%d %b %H:%M}'.rjust(W - W // 2))
+    if dept: o.append(f'Dept: {dept}'[:W])
     if e:
         day = f'{datetime.now():%Y-%m-%d}'
         past = [a for a in e['att'] if len(a) <= 8 or a[8] < day
                 or a[8] == day and (a[1] or a[2] or clean_remark(a[3]) not in ('', 'Absent', 'Fullday Ded.'))]
         rows = past[-max(DAYS, min(SPAN[0], MAX_SPAN)):]
-        used, items = {}, []
+        o.append(L)
+        o.append('\x01' + 'Date  Sh In    Out   OT    Remarks')
         for a in rows:
-            d = f'{a[8][8:]}/{a[8][5:7]}' if len(a) > 8 and a[8] else a[0][:5]
-            rem = (a[6] if len(a) > 6 else clean_remark(a[3])) or ''
-            code = rem
-            for key, sh in REM_SHORT:
-                if key in rem.lower():
-                    code = sh; used[sh] = rem; break
-            if a[1] or a[2]:
-                fl = ''.join(a[4].split()) if len(a) > 4 else ''
-                t = f'{d} {a[1] or "--"}-{a[2] or "--"}' + (' ' + fl if fl else '')
-                ot = a[7] if len(a) > 7 else ''
-                if ot and len(t) + 1 + len(ot) <= col: t += ' ' + ot
-                if code and len(t) + 1 + len(code) <= col: t += ' ' + code
-                items.append(t)
+            d = a[0].replace('-', '')
+            sc = (a[5] if len(a) > 5 else '')[:2]
+            ot = (a[7] if len(a) > 7 else '')
+            rem = (a[6] if len(a) > 6 else clean_remark(a[3])) or (a[4] if a[1] or a[2] else '')
+            if not a[1] and not a[2] and rem:             # Off Day / Absent / leave: date + remark on one line
+                t = f'{d:<6}{rem}'[:W]
             else:
-                items.append(f'{d} {code}'.rstrip())
+                t = f'{d:<6}{sc:<3}{a[1] or "--":<6}{a[2] or "--":<6}{ot or "":<6}'
+                t = (t + rem)[:W].rstrip()
+            o.append(('\x01' + t) if rem in ('Absent', 'Fullday Ded.') else t)
         if uid in today:
             f, l = today[uid]
-            items.append(f'Now {f}-{l if l != f else "--"}')
-        cells(items)
-        if used:
-            import textwrap
-            o += textwrap.wrap(' '.join(f'{k}={v}' for k, v in used.items()), W)
-        o.append(f'Late {sum("L" in a[4].split() for a in rows)} Early {sum("E" in a[4].split() for a in rows)}   (L=late E=early)')
+            o.append(f'{"Today":<9}{f:<6}{(l if l != f else "--"):<6}')
+        o.append(f'Late(L): {sum("L" in a[4].split() for a in rows)}   Early(E): {sum("E" in a[4].split() for a in rows)}')
         if e.get('lv'):
-            o.append('\x01' + 'Leave Allowed/Used/Left')
-            cells([f'{k[:6]} {v[0]:g}/{v[1]:g}/{v[2]:g}' for k, v in e['lv'].items()])
+            w = (W - 9) // 3
+            o.append(L)
+            o.append('\x01' + f'{"LEAVE":<9}{"Allowed":>{w}}{"Used":>{w}}{"Left":>{w}}')
+            for k, v in e['lv'].items():
+                o.append(f'{k[:8]:<9}{v[0]:>{w}g}{v[1]:>{w}g}{v[2]:>{w}g}')
     if rec:
         o.append(L)
         top = ' '.join(str(rec.get(k, '')) for k in ('dept', 'pos') if rec.get(k))
@@ -2303,98 +2302,100 @@ def live(dev=None):
                     print(f'{tag}{att.timestamp} ID {uid}: preview only (nothing is printed)')
                     hook(uid, (slip(uid, att.timestamp), salary_text(uid)), 'pshow', '')
                     continue
-                punch = getattr(att, 'punch', None)                      # punch state set on the machine: 0 in, 1 out, 2 break out, 3 break in, 4 OT in, 5 OT out
-                if punch == COMPACT_PUNCH_STATE:
-                    if time.time() - last.get((uid, 'th'), 0) < REPEAT['att']:
-                        print(f'{tag}{att.timestamp} ID {uid}: slip already given, next one after {REPEAT["att"] // 60} minutes')
+                punch0 = getattr(att, 'punch', None)                     # punch state set on the machine: 0 in, 1 out, 2 break out, 3 break in, 4 salary, 5 both boxes, 6 compact thermal
+                states = [{'att': 3, 'sal': SALARY_PUNCH_STATE, 'both': BOTH_PUNCH_STATE, 'compact': COMPACT_PUNCH_STATE}[f] for f in ('att', 'sal', 'both', 'compact') if f in FORCE_FORMATS] or [punch0]   # ticked formats override the punch state
+                for punch in states:
+                    if punch == COMPACT_PUNCH_STATE:
+                        if time.time() - last.get((uid, 'th'), 0) < REPEAT['att']:
+                            print(f'{tag}{att.timestamp} ID {uid}: slip already given, next one after {REPEAT["att"] // 60} minutes')
+                            continue
+                        last[(uid, 'th')] = t0 = time.time()
+                        refresh()
+                        hm = att.timestamp.strftime('%H:%M')
+                        today[uid] = [today.get(uid, [hm])[0], hm]
+                        c_txt = compact_slip(uid, att.timestamp)
+                        print(f'{tag}{att.timestamp} ID {uid} punch state {punch}:', 'printing the COMPACT thermal slip' if c_txt else 'ID not found')
+                        hook(uid, (slip(uid, att.timestamp), salary_text(uid)), 'bshow', '')
+                        if c_txt:
+                            try:
+                                print_compact(c_txt, pip, pname)
+                                hook(uid, c_txt, 'ok', '')
+                                STATS.update(slips=STATS['slips'] + 1, printer='OK', last=f'{att.timestamp:%H:%M:%S}  {name}  ID {uid}  compact slip')
+                                print(f'{tag}  compact slip sent to printer in {time.time() - t0:.2f} s ({len(c_txt.splitlines())} lines)')
+                            except Exception as ex:
+                                last.pop((uid, 'th'), None)
+                                STATS['printer'] = f'Error: {ex}'
+                                print(f'{tag}  Printer error:', ex)
+                                hook(uid, c_txt, 'err', str(ex))
                         continue
-                    last[(uid, 'th')] = t0 = time.time()
+                    if punch == BOTH_PUNCH_STATE:
+                        if time.time() - last.get((uid, 'both'), 0) < REPEAT['att']:
+                            print(f'{tag}{att.timestamp} ID {uid}: slip already given, next one after {REPEAT["att"] // 60} minutes')
+                            continue
+                        last[(uid, 'both')] = t0 = time.time()
+                        refresh()
+                        hm = att.timestamp.strftime('%H:%M')
+                        today[uid] = [today.get(uid, [hm])[0], hm]
+                        a_txt, s_txt = slip(uid, att.timestamp), salary_text(uid)
+                        print(f'{tag}{att.timestamp} ID {uid} punch state {punch}:', 'printing BOTH slips' if a_txt or s_txt else 'ID not found')
+                        hook(uid, (a_txt, s_txt), 'bshow', '')
+                        if a_txt or s_txt:
+                            try:
+                                print_both(a_txt, s_txt, uid, pip, pname)
+                                if a_txt: hook(uid, a_txt, 'ok', '')
+                                if s_txt: hook(uid, s_txt, 'sok', '')
+                                STATS.update(slips=STATS['slips'] + 1, printer='OK', last=f'{att.timestamp:%H:%M:%S}  {name}  ID {uid}  both slips')
+                                print(f'{tag}  both slips sent to printer in {time.time() - t0:.2f} s')
+                            except Exception as ex:
+                                last.pop((uid, 'both'), None)
+                                STATS['printer'] = f'Error: {ex}'
+                                print(f'{tag}  Printer error:', ex)
+                                if a_txt: hook(uid, a_txt, 'err', str(ex))
+                                if s_txt: hook(uid, s_txt, 'serr', str(ex))
+                        continue
+                    salary = punch == SALARY_PUNCH_STATE
+                    if not salary and not FORCE_FORMATS and ATTENDANCE_PUNCH_STATES is not None and punch not in ATTENDANCE_PUNCH_STATES:
+                        print(f'{tag}{att.timestamp} ID {uid}: punch state {punch} prints nothing (ignored)')
+                        continue
+                    wait = REPEAT['sal' if salary else 'att']
+                    if time.time() - last.get((uid, salary), 0) < wait:      # same person + same kind of slip only once per set time (per machine)
+                        print(f'{tag}{att.timestamp} ID {uid}: slip already given, next one after {wait // 60} minutes')
+                        continue
+                    last[(uid, salary)] = t0 = time.time()
+                    if salary:
+                        text = salary_text(uid)
+                        print(f'{tag}{att.timestamp} ID {uid} punch state {punch}:', 'printing the SALARY slip' if text else 'no salary slip for this ID')
+                        hook(uid, text, 'sshow' if text else 'snotfound', '')
+                        if text:
+                            try:
+                                print_slip(text, pip, pname)                         # this punch state prints the salary slip only
+                                hook(uid, text, 'sok', '')
+                                STATS.update(slips=STATS['slips'] + 1, printer='OK', last=f'{att.timestamp:%H:%M:%S}  {name}  ID {uid}  salary slip')
+                                print(f'{tag}  salary slip sent to printer in {time.time() - t0:.2f} s')
+                            except Exception as ex:
+                                last.pop((uid, salary), None)               # not printed: the person may punch again at once
+                                STATS['printer'] = f'Error: {ex}'
+                                print(f'{tag}  Printer error:', ex)
+                                hook(uid, text, 'serr', str(ex))
+                        continue
                     refresh()
                     hm = att.timestamp.strftime('%H:%M')
                     today[uid] = [today.get(uid, [hm])[0], hm]
-                    c_txt = compact_slip(uid, att.timestamp)
-                    print(f'{tag}{att.timestamp} ID {uid} punch state {punch}:', 'printing the COMPACT thermal slip' if c_txt else 'ID not found')
-                    hook(uid, (slip(uid, att.timestamp), salary_text(uid)), 'bshow', '')
-                    if c_txt:
-                        try:
-                            print_compact(c_txt, pip, pname)
-                            hook(uid, c_txt, 'ok', '')
-                            STATS.update(slips=STATS['slips'] + 1, printer='OK', last=f'{att.timestamp:%H:%M:%S}  {name}  ID {uid}  compact slip')
-                            print(f'{tag}  compact slip sent to printer in {time.time() - t0:.2f} s ({len(c_txt.splitlines())} lines)')
-                        except Exception as ex:
-                            last.pop((uid, 'th'), None)
-                            STATS['printer'] = f'Error: {ex}'
-                            print(f'{tag}  Printer error:', ex)
-                            hook(uid, c_txt, 'err', str(ex))
-                    continue
-                if punch == BOTH_PUNCH_STATE:
-                    if time.time() - last.get((uid, 'both'), 0) < REPEAT['att']:
-                        print(f'{tag}{att.timestamp} ID {uid}: slip already given, next one after {REPEAT["att"] // 60} minutes')
-                        continue
-                    last[(uid, 'both')] = t0 = time.time()
-                    refresh()
-                    hm = att.timestamp.strftime('%H:%M')
-                    today[uid] = [today.get(uid, [hm])[0], hm]
-                    a_txt, s_txt = slip(uid, att.timestamp), salary_text(uid)
-                    print(f'{tag}{att.timestamp} ID {uid} punch state {punch}:', 'printing BOTH slips' if a_txt or s_txt else 'ID not found')
-                    hook(uid, (a_txt, s_txt), 'bshow', '')
-                    if a_txt or s_txt:
-                        try:
-                            print_both(a_txt, s_txt, uid, pip, pname)
-                            if a_txt: hook(uid, a_txt, 'ok', '')
-                            if s_txt: hook(uid, s_txt, 'sok', '')
-                            STATS.update(slips=STATS['slips'] + 1, printer='OK', last=f'{att.timestamp:%H:%M:%S}  {name}  ID {uid}  both slips')
-                            print(f'{tag}  both slips sent to printer in {time.time() - t0:.2f} s')
-                        except Exception as ex:
-                            last.pop((uid, 'both'), None)
-                            STATS['printer'] = f'Error: {ex}'
-                            print(f'{tag}  Printer error:', ex)
-                            if a_txt: hook(uid, a_txt, 'err', str(ex))
-                            if s_txt: hook(uid, s_txt, 'serr', str(ex))
-                    continue
-                salary = punch == SALARY_PUNCH_STATE
-                if not salary and ATTENDANCE_PUNCH_STATES is not None and punch not in ATTENDANCE_PUNCH_STATES:
-                    print(f'{tag}{att.timestamp} ID {uid}: punch state {punch} prints nothing (ignored)')
-                    continue
-                wait = REPEAT['sal' if salary else 'att']
-                if time.time() - last.get((uid, salary), 0) < wait:      # same person + same kind of slip only once per set time (per machine)
-                    print(f'{tag}{att.timestamp} ID {uid}: slip already given, next one after {wait // 60} minutes')
-                    continue
-                last[(uid, salary)] = t0 = time.time()
-                if salary:
-                    text = salary_text(uid)
-                    print(f'{tag}{att.timestamp} ID {uid} punch state {punch}:', 'printing the SALARY slip' if text else 'no salary slip for this ID')
-                    hook(uid, text, 'sshow' if text else 'snotfound', '')
+                    text = slip(uid, att.timestamp)
+                    print(f'{tag}{att.timestamp} ID {uid} punch state {punch}:', 'printing' if text else 'ID not found in reports')
+                    hook(uid, text, 'show' if text else 'notfound', '')
                     if text:
                         try:
-                            print_slip(text, pip, pname)                         # this punch state prints the salary slip only
-                            hook(uid, text, 'sok', '')
-                            STATS.update(slips=STATS['slips'] + 1, printer='OK', last=f'{att.timestamp:%H:%M:%S}  {name}  ID {uid}  salary slip')
-                            print(f'{tag}  salary slip sent to printer in {time.time() - t0:.2f} s')
+                            print_slip(text, pip, pname)                             # this punch state prints the attendance slip only
+                            hook(uid, text, 'ok', '')
+                            STATS.update(slips=STATS['slips'] + 1, printer='OK',
+                                         last=f'{att.timestamp:%H:%M:%S}  {name}  ID {uid}  {DATA[uid]["n"]}')
+                            print(f'{tag}  slip sent to printer in {time.time() - t0:.2f} s')
                         except Exception as ex:
-                            last.pop((uid, salary), None)               # not printed: the person may punch again at once
+                            last.pop((uid, salary), None)                   # not printed: the person may punch again at once
                             STATS['printer'] = f'Error: {ex}'
                             print(f'{tag}  Printer error:', ex)
-                            hook(uid, text, 'serr', str(ex))
-                    continue
-                refresh()
-                hm = att.timestamp.strftime('%H:%M')
-                today[uid] = [today.get(uid, [hm])[0], hm]
-                text = slip(uid, att.timestamp)
-                print(f'{tag}{att.timestamp} ID {uid} punch state {punch}:', 'printing' if text else 'ID not found in reports')
-                hook(uid, text, 'show' if text else 'notfound', '')
-                if text:
-                    try:
-                        print_slip(text, pip, pname)                             # this punch state prints the attendance slip only
-                        hook(uid, text, 'ok', '')
-                        STATS.update(slips=STATS['slips'] + 1, printer='OK',
-                                     last=f'{att.timestamp:%H:%M:%S}  {name}  ID {uid}  {DATA[uid]["n"]}')
-                        print(f'{tag}  slip sent to printer in {time.time() - t0:.2f} s')
-                    except Exception as ex:
-                        last.pop((uid, salary), None)                   # not printed: the person may punch again at once
-                        STATS['printer'] = f'Error: {ex}'
-                        print(f'{tag}  Printer error:', ex)
-                        hook(uid, text, 'err', str(ex))
+                            hook(uid, text, 'err', str(ex))
             try:
                 conn.disconnect()
             except Exception:

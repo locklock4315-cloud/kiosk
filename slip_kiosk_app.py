@@ -56,7 +56,7 @@ except Exception:
 
 DEFAULT_MACHINES = [{'on': True, 'name': f'Machine {i}', 'ip': f'192.168.1.{100 + i}', 'port': '4370', 'key': '0', 'pip': '', 'screen': 0} for i in range(1, 6)]
 cfg = {'device_ip': '192.168.1.201', 'device_port': '4370', 'comm_key': '0', 'printer_ip': '192.168.1.250',
-       'paper': '57', 'days': '30', 'att_repeat': '10', 'sal_repeat': '10', 'mode': 'network', 'printer_name': '', 'source_dir': '', 'dl_on': True, 'dl_min': '5', 'dc_site': 'https://bpo.mydecibel.com/', 'dc_user': 'ST.404473', 'dc_pass': 'Ahmed!@4190', 'plain': False, 'pcl_on': False, 'thermal_ip': '', 'thermal_name': '', 'autorun': False, 'preview_only': False, 'show_keypad': False, 'show_salary': True,
+       'paper': '57', 'days': '30', 'att_repeat': '10', 'sal_repeat': '10', 'mode': 'network', 'printer_name': '', 'source_dir': '', 'dl_on': True, 'dl_min': '5', 'dc_site': 'https://bpo.mydecibel.com/', 'dc_user': 'ST.404473', 'dc_pass': 'Ahmed!@4190', 'plain': False, 'pcl_on': False, 'thermal_ip': '', 'thermal_name': '', 'autorun': False, 'preview_only': False, 'show_keypad': False, 'show_salary': True, 'fmt': [],
        'machines': DEFAULT_MACHINES, 'lcd_web': False, 'lcd_port': '8080', 'lcd_clear': '20', 'preview_clear': '30', 'lcd_key': ''}
 if os.path.exists(CFG):
     cfg.update(json.load(open(CFG)))
@@ -421,6 +421,12 @@ ttk.Entry(pf, textvariable=v['thermal_ip'], width=22).grid(row=4, column=1, stic
 ttk.Label(pf, text='or Windows thermal printer', style='Card.TLabel').grid(row=5, column=0, sticky='w', pady=2)
 cb2 = ttk.Combobox(pf, textvariable=v['thermal_name'], values=printers(), width=30, state='readonly'); cb2.grid(row=5, column=1, sticky='ew', padx=(14, 0), pady=2)
 ttk.Button(pf, text='Clear', command=lambda: (v['thermal_ip'].set(''), v['thermal_name'].set(''))).grid(row=5, column=2, padx=(8, 0))
+FORMATS = (('att', 'Attendance + Leave slip'), ('sal', 'Salary slip'), ('both', 'Both in 2 boxes (state 5)'), ('compact', 'Compact thermal slip (state 6)'))
+fmt_v = {k: tk.BooleanVar(value=k in (cfg.get('fmt') or [])) for k, _ in FORMATS}
+ttk.Label(pf, text='Print format: ticked slips print on EVERY punch, whatever the punch state (nothing ticked = punch state decides)', style='Card.TLabel').grid(row=6, column=0, columnspan=3, sticky='w', pady=(10, 2))
+_ff = tk.Frame(pf, bg='white'); _ff.grid(row=7, column=0, columnspan=3, sticky='w')
+for _i, (_k, _t) in enumerate(FORMATS):
+    ttk.Checkbutton(_ff, text=_t, variable=fmt_v[_k], style='Card.TCheckbutton', command=lambda: safe_apply()).grid(row=_i // 2, column=_i % 2, sticky='w', padx=(0, 18), pady=2)
 def open_queue():
     n = v['printer_name'].get().strip()
     if not n: messagebox.showinfo('Print queue', 'Select a USB / Windows printer first'); return
@@ -504,6 +510,8 @@ def apply():
     cfg['dl_on'] = dl_on.get()
     cfg['pcl_on'] = sb.PCL_DIRECT = pcl.get()
     sb.THERMAL_IP, sb.THERMAL_NAME = cfg['thermal_ip'], cfg['thermal_name']
+    cfg['fmt'] = [k for k, _ in FORMATS if fmt_v[k].get()]
+    sb.FORCE_FORMATS = set(cfg['fmt'])
     try:
         if pc_v.get().strip().isdigit(): cfg['preview_clear'] = pc_v.get().strip()
     except NameError: pass
@@ -1437,6 +1445,7 @@ sb.PREVIEW_ONLY = bool(cfg.get('preview_only'))
 set_repeat()
 sb.PCL_DIRECT = bool(cfg['pcl_on'])
 sb.THERMAL_IP, sb.THERMAL_NAME = str(cfg.get('thermal_ip', '')).strip(), str(cfg.get('thermal_name', '')).strip()
+sb.FORCE_FORMATS = set(cfg.get('fmt') or [])
 sb.MACHINES = machines_from_cfg()
 sb.start_watchers()                         # checks the reports folder and the linked folder every few seconds; a new file is live in about 15-30 s
 start_tray()

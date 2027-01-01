@@ -1895,9 +1895,27 @@ def slip(uid, ts):
     return compact_slip(uid, ts, salary=False)
 
 
+SHORT_WORDS = (('Attendance', 'Att.'), ('Allowances', 'Allow.'), ('Allowance', 'Allow.'), ('Deduction', 'Ded.'), ('Contribution', 'Contr.'), ('Provident Fund', 'PF'),
+               ('Member', 'Mem.'), ('Company', 'Co.'), ('Employee', 'Emp'), ('Salary', 'Sal.'), ('Income', 'Inc.'), ('Advance', 'Adv.'), ('Canteen', 'Canteen'), ('Instalments', 'Inst.'))
+
+
+SHORT_EXACT = {'Basic Salary': 'Basic', 'Allowances': 'Allow.', 'Attendance Allowance': 'Att.Allow', 'Canteen Deduction': 'Canteen', 'Advance Salary Ded.': 'Adv.Salary', 'Union Fund': 'Union',
+               'Provident Fund Employee': 'PF Emp', 'Member Contribution': 'Mem.Contr', 'Company Contribution': 'Co.Contr', 'Member Profit': 'Mem.Profit', 'Company Profit': 'Co.Profit',
+               'Taxable Income': 'Taxable', 'Total Earnings': 'Total', 'Total Deductions': 'Total', 'Total Provident Fund': 'Total', 'Self EOBI': 'EOBI'}
+
+
+def _short(label):
+    """Salary line label -> short form for the narrow right column ('Earned Basic Salary (Days: 26)' -> 'Basic Sal.')."""
+    label = re.sub(r'^Earned\s+', '', re.sub(r'\s*\(.*?\)', '', str(label))).strip()
+    if label in SHORT_EXACT: return SHORT_EXACT[label]
+    for long, sh in SHORT_WORDS:
+        label = label.replace(long, sh)
+    return label
+
+
 def compact_slip(uid, ts, salary=True):
-    """Attendance + leave balance + salary as ONE very compact text for a thermal roll (font B: about 42 characters on 57 mm, 53 on 80 mm).
-    Two days per line, short remark codes, no blank lines. A line starting with \\x01 is printed bold. None when the ID is in neither report."""
+    """Attendance table on the left, leave balance (and the salary slip when salary=True) in a column on the right, a line between them; font B, about 42 characters on 57 mm (53 on 80 mm).
+    None when the ID has no attendance data (or no salary when only salary is wanted)."""
     uid = eid(uid)
     e, rec = DATA.get(uid), SALARY.get(uid)
     if not e and (not rec or not salary):
@@ -1905,78 +1923,81 @@ def compact_slip(uid, ts, salary=True):
     dept = (rec or {}).get('dept', '')
     if not salary: rec = None                          # attendance slip: no salary information (only the department in the header)
     W = COLS * 4 // 3
-    col = (W - 1) // 2
     L = '-' * W
+    narrow = salary and W < 50                         # salary beside the table on 57 mm: times without ':' to give the right column 15 characters
+    tw = 4 if narrow else 5
+    tf = (lambda t: t.replace(':', '')) if narrow else (lambda t: t)
+    LW = 26 if narrow else (W - 26 if salary else W - 12)
+    P = W - LW - 1                                     # width of the right column (after the '|' line)
+    rr = LW - (12 + 3 * tw)                            # room for the remark on a punched day
     o = []
-    def cells(items):                                   # two entries per line; an entry too long for half a line gets a line of its own
-        i = 0
-        while i < len(items):
-            a = items[i]
-            b = items[i + 1] if i + 1 < len(items) else None
-            if b is not None and len(a) <= col and len(b) <= W - col - 1:
-                o.append(a.ljust(col) + ' ' + b); i += 2
-            else:
-                o.append(a[:W]); i += 1
-    name = (e or {}).get('n') or (rec or {}).get('name', '')
-    o.append('\x01' + name[:W])
-    o.append(f'ID {uid}'.ljust(W // 2) + f'Print {ts:%d %b %H:%M}'.rjust(W - W // 2))
-    if dept: o.append(f'Dept: {dept}'[:W])
+    name = (e or {}).get('n') or (SALARY.get(uid) or {}).get('name', '')
+    R = W - len(uid) - 11 - 3                              # header on ONE line: name, ID, department, print time
+    dl = min(len(dept), max(0, R - len(name))) if len(name) < R else 0
+    if len(name) + dl > R: dl = min(len(dept), 8); name = name[:R - dl]
+    o.append('\x01' + f'{name} {uid} {dept[:dl]} '.replace('  ', ' ') + f'{ts:%d%b %H:%M}')
+    left, late, early, absent, fded = [], 0, 0, 0, 0
     if e:
         day = f'{datetime.now():%Y-%m-%d}'
         past = [a for a in e['att'] if len(a) <= 8 or a[8] < day
                 or a[8] == day and (a[1] or a[2] or clean_remark(a[3]) not in ('', 'Absent', 'Fullday Ded.'))]
         rows = past[-max(DAYS, min(SPAN[0], MAX_SPAN)):]
-        o.append(L)
-        o.append('\x01' + 'Date  Sh In    Out   OT    Remarks')
+        left = [f'{"Date":<5} {"S":<2} {"In":<{tw}} {"Out":<{tw}} {"OT":<{tw}} Rem'[:LW]]
         for a in rows:
             d = a[0].replace('-', '')
             sc = (a[5] if len(a) > 5 else '')[:2]
             ot = (a[7] if len(a) > 7 else '')
-            rem = (a[6] if len(a) > 6 else clean_remark(a[3])) or (a[4] if a[1] or a[2] else '')
-            if not a[1] and not a[2] and rem:             # Off Day / Absent / leave: date + remark on one line
-                t = f'{d:<6}{rem}'[:W]
+            rem = (a[6] if len(a) > 6 else clean_remark(a[3])) or ''
+            fl = ''.join(a[4].split()) if len(a) > 4 else ''
+            late += 'L' in fl; early += 'E' in fl; absent += rem == 'Absent'; fded += rem == 'Fullday Ded.'
+            if not a[1] and not a[2] and rem:              # Off Day / Absent / leave: date + remark
+                left.append(f'{d:<5} {sc:<2} {rem}'[:LW] if rem in ('Absent', 'Fullday Ded.') else f'{d:<5} {rem}'[:LW])
             else:
-                t = f'{d:<6}{sc:<3}{a[1] or "--":<6}{a[2] or "--":<6}{ot or "":<6}'
-                t = (t + rem)[:W].rstrip()
-            o.append(('\x01' + t) if rem in ('Absent', 'Fullday Ded.') else t)
+                rm = ('FD' if rem == 'Fullday Ded.' and rr < 12 else rem) or fl
+                left.append(f'{d:<5} {sc:<2} {tf(a[1] or "--"):<{tw}} {tf(a[2] or "--"):<{tw}} {tf(ot):<{tw}} {rm}'[:LW].rstrip())
         if uid in today:
             f, l = today[uid]
-            o.append(f'{"Today":<9}{f:<6}{(l if l != f else "--"):<6}')
-        o.append(f'Late(L): {sum("L" in a[4].split() for a in rows)}   Early(E): {sum("E" in a[4].split() for a in rows)}')
-        if e.get('lv'):
-            w = (W - 9) // 3
-            o.append(L)
-            o.append('\x01' + f'{"LEAVE":<9}{"Allowed":>{w}}{"Used":>{w}}{"Left":>{w}}')
-            for k, v in e['lv'].items():
-                o.append(f'{k[:8]:<9}{v[0]:>{w}g}{v[1]:>{w}g}{v[2]:>{w}g}')
+            left.append(f'{"Today":<8} {tf(f):<{tw}} {tf(l if l != f else "--"):<{tw}}')
+    right = []
+    def kv(label, val):
+        val = _amount(val)
+        room = P - len(val) - 1
+        label = label if len(label) <= room else label[:max(1, room - 1)] + '.'
+        return label.ljust(P - len(val)) + val
+    if e and e.get('lv'):
+        right = ['LEAVE BAL.', 'Alw Use Lft']
+        for k, v in e['lv'].items():
+            right += [k[:P], f'{v[0]:g}'.ljust(4) + f'{v[1]:g}'.ljust(4) + f'{v[2]:g}']
+    if rec:
+        if right: right.append('-' * P)
+        right.append(f'SALARY {rec.get("month", "")}'.strip()[:P])
+        if rec.get('gross'): right.append(kv('Gross', _amount(rec['gross'])))
+        right.append('EARNINGS')
+        right += [kv(_short(lab), _amount(amt)) for lab, amt in rec.get('earn', [])]
+        right.append(kv('Total', _amount(rec.get('te', ''))))
+        if rec.get('ded'):
+            right.append('DEDUCTIONS')
+            right += [kv(_short(lab), _amount(amt)) for lab, amt in rec['ded']]
+        right.append(kv('Total', _amount(rec.get('td', '') or '0')))
+        tax = [(k, v) for k, v in (rec.get('tax') or {}).items() if k.lower().startswith('taxable') or str(v).strip('0,.') != '']
+        if tax:
+            right += ['TAX'] + [kv(_short(k), v) for k, v in tax]
+        if rec.get('pf'):
+            right += ['PROVIDENT FUND'] + [kv(_short(k).replace('Total PF', 'Total').replace('Total Provident Fund', 'Total'), v) for k, v in rec['pf'].items()]
+        for nm, opening, ded, bal, left_n in rec.get('loans', []):
+            right += [f'LOAN {nm}'[:P], kv('Opening', opening), kv('Deduct.', ded), kv('Balance', bal), kv('Inst.left', left_n)]
+    o.append(L)
+    for n in range(max(len(left), len(right))):
+        a_ = left[n] if n < len(left) else ''
+        o.append(a_.ljust(LW) + '|' + (right[n] if n < len(right) else '') if right else a_)
+    o.append(L)
+    if e:
+        o.append(f'Late(L)={late} Early(E)={early} Abs={absent} FD={fded}'[:W])
     if rec:
         o.append(L)
-        top = ' '.join(str(rec.get(k, '')) for k in ('dept', 'pos') if rec.get(k))
-        o.append('\x01' + f'SALARY {rec.get("month", "")}'.strip())
-        if top: o.append(top[:W])
-        def pairs(rows):
-            out = []
-            for lab, amt in rows:
-                lab = re.sub(r'^Earned\s+', '', lab)
-                lab = re.sub(r'\(Hrs:\s*(\d+)\)', r'(\1h)', re.sub(r'\(Days:\s*(\d+)\)', r'(\1d)', lab))
-                amt = str(amt)
-                room = col - len(amt) - 1
-                if len(lab) > room: lab = re.sub(r'\s*\(.*?\)', '', lab)          # drop (26d) when the label does not fit
-                out.append((lab if len(lab) <= room else lab[:max(1, room - 1)] + '.').ljust(col - len(amt)) + amt)
-            return out
-        if rec.get('earn'): cells(pairs(rec['earn']))
-        if rec.get('ded'):
-            o.append('Deductions:'); cells(pairs(rec['ded']))
-        o.append((f'Gross {_amount(rec["gross"])} ' if rec.get('gross') else '') + f'Earn {rec.get("te", "")} Ded {rec.get("td", "") or "0"}')
-        o.append('\x01' + f'NET SALARY: {rec.get("net", "")}')
-        extra = [f'{k} {v}' for k, v in (rec.get('tax') or {}).items() if str(v).strip('0,.') != '']
-        extra += [f'{k} {v}' for k, v in (rec.get('pf') or {}).items()]
-        if extra:
-            import textwrap
-            o += textwrap.wrap(' | '.join(extra), W)
-        for nm, opening, ded, bal, left in rec.get('loans', []):
-            o.append(f'Loan {nm}: ded {ded} bal {bal} ({left} left)'[:W])
-    return '\n'.join(o).replace('\x01', '') if not salary else '\n'.join(o)
+        o.append(f'NET SALARY {_amount(rec.get("net", ""))}'.center(W // 2).rstrip())
+        o.append('Computer generated slip'.center(W).rstrip())
+    return '\n'.join(o)
 
 
 def print_compact(text, printer_ip=None, printer_name=None, thermal=True):
@@ -1985,8 +2006,25 @@ def print_compact(text, printer_ip=None, printer_name=None, thermal=True):
         printer_ip, printer_name = THERMAL_IP or None, (THERMAL_NAME or None) if not THERMAL_IP else None
     pname, pip = (printer_name, PRINTER_IP) if printer_name else ('', printer_ip) if printer_ip else (PRINTER_NAME, PRINTER_IP)
     lines = text.split('\n')
-    bold = lambda i, ln: ln.startswith('\x01') or i == 0 or ln.startswith(('Date ', 'LEAVE', 'SALARY', 'NET SALARY')) or ln.split(' ', 1)[-1].strip() in ('Absent', 'Fullday Ded.')
-    body = b'\n'.join((b'\x1bE\x01' + ln.lstrip('\x01').encode('ascii', 'replace') + b'\x1bE\x00') if bold(i, ln) else ln.encode('ascii', 'replace') for i, ln in enumerate(lines))
+    BOLD_R = ('LEAVE', 'SALARY', 'EARNINGS', 'DEDUCTIONS', 'TAX', 'PROVIDENT', 'LOAN', 'Total')
+    def fmt(i, ln):
+        ln = ln.lstrip('\x01')
+        enc = lambda t: t.encode('ascii', 'replace')
+        if '|' in ln and not ln.startswith('-'):                 # left = attendance table, right = leave balance / salary: bold + red only where it belongs
+            left, right = ln.split('|', 1)
+            bad = any(x in left for x in ('Absent', 'Fullday Ded.'))
+            pre = post = b''
+            if bad or left.startswith('Date'):
+                pre, post = b'\x1bE\x01', b'\x1bE\x00'
+                if bad and PRINT_RED: pre, post = b'\x1br\x01' + pre, post + b'\x1br\x00'
+            rb, ra = (b'\x1bE\x01', b'\x1bE\x00') if right.startswith(BOLD_R) else (b'', b'')
+            return pre + enc(left) + post + b'|' + rb + enc(right) + ra
+        if ln.strip().startswith('NET SALARY'):                  # bigger and bold than the rest
+            return b'\x1bE\x01\x1d!\x11' + enc(ln) + b'\x1d!\x00\x1bE\x00'
+        if i == 0 or ln.startswith(('SALARY', 'NET SALARY')):
+            return b'\x1bE\x01' + enc(ln) + b'\x1bE\x00'
+        return enc(ln)
+    body = b'\n'.join(fmt(i, ln) for i, ln in enumerate(lines))
     data = b'\x1b@\x1bM\x01\x1b3' + bytes([COMPACT_LINE_DOTS]) + body + b'\n' * COMPACT_FEED + b'\x1d\x56\x00'
     if pname:
         import win32print

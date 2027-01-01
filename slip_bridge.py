@@ -35,6 +35,7 @@ FORCE_FORMATS = set()                              # set by the window app: {'at
 COMPACT_PUNCH_STATE = 6                             # punch state that prints attendance + leave balance + salary as ONE small, tight slip on a thermal printer
 THERMAL_IP, THERMAL_NAME = '', ''                   # the thermal printer for that slip (network IP or Windows name); both empty = the machine's / default printer
 COMPACT_LINE_DOTS = 18                              # line pitch of the compact slip in dots (font B is 17 dots high; 20 = a little airier)
+COMPACT_TRIM = 1                                    # characters NOT used at the right edge of the compact slip (the printer cuts the last character off; if it still does, make it 2)
 COMPACT_FEED = 2                                    # line feeds before the cut of the compact slip
 BOTH_PUNCH_STATE = 5                                # punch state that prints BOTH slips in two boxes side by side (landscape page)
 ATTENDANCE_PUNCH_STATES = None                      # None = every other state (3, 0, 1 ...) prints the attendance + leave balance slip; {3} = only state 3 does (others are ignored)
@@ -1899,9 +1900,19 @@ SHORT_WORDS = (('Attendance', 'Att.'), ('Allowances', 'Allow.'), ('Allowance', '
                ('Member', 'Mem.'), ('Company', 'Co.'), ('Employee', 'Emp'), ('Salary', 'Sal.'), ('Income', 'Inc.'), ('Advance', 'Adv.'), ('Canteen', 'Canteen'), ('Instalments', 'Inst.'))
 
 
-SHORT_EXACT = {'Basic Salary': 'Basic', 'Allowances': 'Allow.', 'Attendance Allowance': 'Att.Allow', 'Canteen Deduction': 'Canteen', 'Advance Salary Ded.': 'Adv.Salary', 'Union Fund': 'Union',
-               'Provident Fund Employee': 'PF Emp', 'Member Contribution': 'Mem.Contr', 'Company Contribution': 'Co.Contr', 'Member Profit': 'Mem.Profit', 'Company Profit': 'Co.Profit',
-               'Taxable Income': 'Taxable', 'Total Earnings': 'Total', 'Total Deductions': 'Total', 'Total Provident Fund': 'Total', 'Self EOBI': 'EOBI'}
+SHORT_EXACT = {'Basic Salary': 'Basic', 'Allowances': 'Allow.', 'Attendance Allowance': 'AttAlw', 'Canteen Deduction': 'Canten', 'Advance Salary Ded.': 'AdvSal', 'Union Fund': 'Union',
+               'Provident Fund Employee': 'PF Emp', 'Member Contribution': 'Mem.C.', 'Company Contribution': 'Co.C.', 'Member Profit': 'Mem.P.', 'Company Profit': 'Co.P.',
+               'Taxable Income': 'Taxabl', 'Total Earnings': 'Total', 'Total Deductions': 'Total', 'Total Provident Fund': 'Total', 'Self EOBI': 'EOBI', 'P.F. Loan': 'PF Loan'}
+
+
+FULL_EXACT = {'Provident Fund Employee': 'PF Employee', 'Member Contribution': 'Member Contr.', 'Company Contribution': 'Company Contr.', 'Advance Salary Ded.': 'Advance Salary',
+              'Attendance Allowance': 'Attend. Allow.', 'Canteen Deduction': 'Canteen Ded.', 'Total Provident Fund': 'Total', 'Taxable Income': 'Taxable Income', 'Instalments left': 'Inst. left'}
+
+
+def _full(label):
+    """Salary line label -> the complete name ('Earned Basic Salary (Days: 26)' -> 'Basic Salary'); only names longer than the column are shortened a little."""
+    label = re.sub(r'^Earned\s+', '', re.sub(r'\s*\(.*?\)', '', str(label))).strip()
+    return FULL_EXACT.get(label, label)
 
 
 def _short(label):
@@ -1922,27 +1933,33 @@ def compact_slip(uid, ts, salary=True):
         return None
     dept = (rec or {}).get('dept', '')
     if not salary: rec = None                          # attendance slip: no salary information (only the department in the header)
-    W = COLS * 4 // 3
+    W = COLS * 4 // 3 - COMPACT_TRIM
     L = '-' * W
-    narrow = salary and W < 50                         # salary beside the table on 57 mm: times without ':' to give the right column 15 characters
+    narrow = W < 50                                    # 57 mm: times without ':' so the right column (leave balance / salary) gets more room
     tw = 4 if narrow else 5
     tf = (lambda t: t.replace(':', '')) if narrow else (lambda t: t)
-    LW = 26 if narrow else (W - 26 if salary else W - 12)
-    P = W - LW - 1                                     # width of the right column (after the '|' line)
-    rr = LW - (12 + 3 * tw)                            # room for the remark on a punched day
-    o = []
-    name = (e or {}).get('n') or (SALARY.get(uid) or {}).get('name', '')
-    R = W - len(uid) - 11 - 3                              # header on ONE line: name, ID, department, print time
-    dl = min(len(dept), max(0, R - len(name))) if len(name) < R else 0
-    if len(name) + dl > R: dl = min(len(dept), 8); name = name[:R - dl]
-    o.append('\x01' + f'{name} {uid} {dept[:dl]} '.replace('  ', ' ') + f'{ts:%d%b %H:%M}')
-    left, late, early, absent, fded = [], 0, 0, 0, 0
+    rows = []
     if e:
         day = f'{datetime.now():%Y-%m-%d}'
         past = [a for a in e['att'] if len(a) <= 8 or a[8] < day
                 or a[8] == day and (a[1] or a[2] or clean_remark(a[3]) not in ('', 'Absent', 'Fullday Ded.'))]
         rows = past[-max(DAYS, min(SPAN[0], MAX_SPAN)):]
-        left = [f'{"Date":<5} {"S":<2} {"In":<{tw}} {"Out":<{tw}} {"OT":<{tw}} Rem'[:LW]]
+    otw = max([4 if narrow else 5] + [len(a[7]) for a in rows if len(a) > 7])          # width of the OT column
+    base = 12 + 2 * tw + otw                           # characters before the remark
+    LW = (26 if narrow else W - 26) if salary else base + (3 if narrow else 6)        # left column (attendance table); the divider line is right after it
+    P = W - LW - 1                                     # width of the right column (after the '|' line)
+    rr = LW - base                                     # room for the remark on a punched day
+    o = []
+    name = (e or {}).get('n') or (SALARY.get(uid) or {}).get('name', '')
+    idt = f'EMP ID:{uid}'
+    R = W - len(idt) - 11 - 3                              # header on ONE line: name, EMP ID, department (if there is room), print time
+    dl = min(len(dept), max(0, R - len(name))) if len(name) < R else 0
+    if dl < 4: dl = 0
+    if len(name) + dl > R: name = name[:R - dl]
+    o.append('\x01' + f'{name} {idt} {dept[:dl]} '.replace('  ', ' ') + f'{ts:%d%b %H:%M}')
+    left, late, early, absent, fded = [], 0, 0, 0, 0
+    if e:
+        left = [f'{"Date":<5} {"S":<2} {"In":<{tw}} {"Out":<{tw}} {"OT":<{otw}} Rem'[:LW]]
         for a in rows:
             d = a[0].replace('-', '')
             sc = (a[5] if len(a) > 5 else '')[:2]
@@ -1954,7 +1971,7 @@ def compact_slip(uid, ts, salary=True):
                 left.append(f'{d:<5} {sc:<2} {rem}'[:LW] if rem in ('Absent', 'Fullday Ded.') else f'{d:<5} {rem}'[:LW])
             else:
                 rm = ('FD' if rem == 'Fullday Ded.' and rr < 12 else rem) or fl
-                left.append(f'{d:<5} {sc:<2} {tf(a[1] or "--"):<{tw}} {tf(a[2] or "--"):<{tw}} {tf(ot):<{tw}} {rm}'[:LW].rstrip())
+                left.append(f'{d:<5} {sc:<2} {tf(a[1] or "--"):<{tw}} {tf(a[2] or "--"):<{tw}} {ot:<{otw}} {rm}'[:LW].rstrip())
         if uid in today:
             f, l = today[uid]
             left.append(f'{"Today":<8} {tf(f):<{tw}} {tf(l if l != f else "--"):<{tw}}')
@@ -1964,28 +1981,42 @@ def compact_slip(uid, ts, salary=True):
         room = P - len(val) - 1
         label = label if len(label) <= room else label[:max(1, room - 1)] + '.'
         return label.ljust(P - len(val)) + val
-    if e and e.get('lv'):
-        right = ['LEAVE BAL.', 'Alw Use Lft']
+    if e and e.get('lv') and not salary:               # attendance slip: the whole right column is free, so the leave balance gets a clear block per leave type
+        right = ['LEAVE BALANCE'[:P], '-' * P]
         for k, v in e['lv'].items():
-            right += [k[:P], f'{v[0]:g}'.ljust(4) + f'{v[1]:g}'.ljust(4) + f'{v[2]:g}']
+            right += [k.upper()[:P], kv('Allowed', f'{v[0]:g}'), kv('Used', f'{v[1]:g}'), kv('Left', f'{v[2]:g}'), '-' * P]
+    elif e and e.get('lv'):                            # with the salary slip below: compact
+        right = ['LEAVE BALANCE'[:P], 'Alw Used Left'[:P]]             # numbers are spread under the headings over the whole width
+        for k, v in e['lv'].items():
+            right += [k.upper()[:P], f'{v[0]:>3g} {v[1]:>4g} {v[2]:>4g}'.center(P).rstrip()]
+    def item(label, val):                              # one line 'Label   amount'; when the complete name does not fit beside the amount: name on one line, amount under it
+        label, val = _full(label), _amount(val)
+        if len(label) + 1 + len(val) <= P: return [kv(label, val)]
+        return [label[:P], val.rjust(P)]
     if rec:
         if right: right.append('-' * P)
-        right.append(f'SALARY {rec.get("month", "")}'.strip()[:P])
+        mon = re.sub(r'^(\w{3})\w*[,\s]+(\d{4}).*$', r'\1 \2', str(rec.get('month', '')).strip())
+        if len(mon) + 7 > P: mon = mon[:3] + mon[-2:]                     # 'Nov 2026' -> 'Nov26' when the column is narrow
+        right.append(f'SALARY {mon}'.strip()[:P])
         if rec.get('gross'): right.append(kv('Gross', _amount(rec['gross'])))
         right.append('EARNINGS')
-        right += [kv(_short(lab), _amount(amt)) for lab, amt in rec.get('earn', [])]
+        for lab, amt in rec.get('earn', []): right += item(lab, amt)
         right.append(kv('Total', _amount(rec.get('te', ''))))
         if rec.get('ded'):
             right.append('DEDUCTIONS')
-            right += [kv(_short(lab), _amount(amt)) for lab, amt in rec['ded']]
+            for lab, amt in rec['ded']: right += item(lab, amt)
         right.append(kv('Total', _amount(rec.get('td', '') or '0')))
+        right += ['=' * P, f'NET {_amount(rec.get("net", ""))}'.center(P).rstrip(), '=' * P]      # NET SALARY: highlighted (bold, white on black) in its place after the deductions
         tax = [(k, v) for k, v in (rec.get('tax') or {}).items() if k.lower().startswith('taxable') or str(v).strip('0,.') != '']
         if tax:
-            right += ['TAX'] + [kv(_short(k), v) for k, v in tax]
+            right.append('TAX')
+            for k, v in tax: right += item(k, v)
         if rec.get('pf'):
-            right += ['PROVIDENT FUND'] + [kv(_short(k).replace('Total PF', 'Total').replace('Total Provident Fund', 'Total'), v) for k, v in rec['pf'].items()]
+            right.append('PROVIDENT FUND')
+            for k, v in rec['pf'].items(): right += item(k, v)
         for nm, opening, ded, bal, left_n in rec.get('loans', []):
-            right += [f'LOAN {nm}'[:P], kv('Opening', opening), kv('Deduct.', ded), kv('Balance', bal), kv('Inst.left', left_n)]
+            right.append(f'LOAN {nm}'[:P])
+            for lab, val in (('Opening', opening), ('Deduction', ded), ('Balance', bal), ('Inst. left', left_n)): right += item(lab, val)
     o.append(L)
     for n in range(max(len(left), len(right))):
         a_ = left[n] if n < len(left) else ''
@@ -1995,7 +2026,6 @@ def compact_slip(uid, ts, salary=True):
         o.append(f'Late(L)={late} Early(E)={early} Abs={absent} FD={fded}'[:W])
     if rec:
         o.append(L)
-        o.append(f'NET SALARY {_amount(rec.get("net", ""))}'.center(W // 2).rstrip())
         o.append('Computer generated slip'.center(W).rstrip())
     return '\n'.join(o)
 
@@ -2006,7 +2036,7 @@ def print_compact(text, printer_ip=None, printer_name=None, thermal=True):
         printer_ip, printer_name = THERMAL_IP or None, (THERMAL_NAME or None) if not THERMAL_IP else None
     pname, pip = (printer_name, PRINTER_IP) if printer_name else ('', printer_ip) if printer_ip else (PRINTER_NAME, PRINTER_IP)
     lines = text.split('\n')
-    BOLD_R = ('LEAVE', 'SALARY', 'EARNINGS', 'DEDUCTIONS', 'TAX', 'PROVIDENT', 'LOAN', 'Total')
+    BOLD_R = ('LEAVE', 'SALARY', 'EARNINGS', 'DEDUCTIONS', 'TAX', 'PROVIDENT', 'LOAN', 'Total', 'CASUAL', 'SICK', 'ANNUAL', 'Left')
     def fmt(i, ln):
         ln = ln.lstrip('\x01')
         enc = lambda t: t.encode('ascii', 'replace')
@@ -2018,6 +2048,7 @@ def print_compact(text, printer_ip=None, printer_name=None, thermal=True):
                 pre, post = b'\x1bE\x01', b'\x1bE\x00'
                 if bad and PRINT_RED: pre, post = b'\x1br\x01' + pre, post + b'\x1br\x00'
             rb, ra = (b'\x1bE\x01', b'\x1bE\x00') if right.startswith(BOLD_R) else (b'', b'')
+            if right.strip().startswith('NET'): rb, ra = b'\x1bE\x01\x1dB\x01', b'\x1dB\x00\x1bE\x00'      # reverse video + bold
             return pre + enc(left) + post + b'|' + rb + enc(right) + ra
         if ln.strip().startswith('NET SALARY'):                  # bigger and bold than the rest
             return b'\x1bE\x01\x1d!\x11' + enc(ln) + b'\x1d!\x00\x1bE\x00'

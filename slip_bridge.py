@@ -1988,7 +1988,7 @@ def compact_slip(uid, ts, salary=True):
     elif e and e.get('lv'):                            # with the salary slip below: compact
         right = ['LEAVE BALANCE'[:P], 'Alw Used Left'[:P]]             # numbers are spread under the headings over the whole width
         for k, v in e['lv'].items():
-            right += [k.upper()[:P], f'{v[0]:>3g} {v[1]:>4g} {v[2]:>4g}'.center(P).rstrip()]
+            right += [k.upper()[:P], f'{v[0]:>3g} {v[1]:>4g} {v[2]:>4g}']
     def item(label, val):                              # one line 'Label   amount'; when the complete name does not fit beside the amount: name on one line, amount under it
         label, val = _full(label), _amount(val)
         if len(label) + 1 + len(val) <= P: return [kv(label, val)]
@@ -2036,7 +2036,7 @@ def print_compact(text, printer_ip=None, printer_name=None, thermal=True):
         printer_ip, printer_name = THERMAL_IP or None, (THERMAL_NAME or None) if not THERMAL_IP else None
     pname, pip = (printer_name, PRINTER_IP) if printer_name else ('', printer_ip) if printer_ip else (PRINTER_NAME, PRINTER_IP)
     lines = text.split('\n')
-    BOLD_R = ('LEAVE', 'SALARY', 'EARNINGS', 'DEDUCTIONS', 'TAX', 'PROVIDENT', 'LOAN', 'Total', 'CASUAL', 'SICK', 'ANNUAL', 'Left')
+    BOLD_R = ('LEAVE', 'SALARY', 'EARNINGS', 'DEDUCTIONS', 'TAX', 'PROVIDENT', 'LOAN', 'Total', 'CASUAL', 'SICK', 'ANNUAL', 'Left', 'Alw')
     def fmt(i, ln):
         ln = ln.lstrip('\x01')
         enc = lambda t: t.encode('ascii', 'replace')
